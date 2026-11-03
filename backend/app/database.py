@@ -1,0 +1,102 @@
+
+import sqlite3
+from pathlib import Path
+
+
+# Location of our SQLite database file
+DB_PATH = (
+    Path(__file__).resolve().parents[1]
+    / "data"
+    / "vision_assistant.sqlite3"
+)
+
+
+def initialize_database():
+    # Create the data folder if it does not exist
+    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+
+    connection = sqlite3.connect(DB_PATH)
+
+    try:
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS sessions (
+                session_id TEXT PRIMARY KEY,
+                device_name TEXT,
+                language TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+        """)
+
+        connection.commit()
+
+    finally:
+        connection.close()
+
+
+def save_session(session_id, device_name, language, created_at):
+    connection = sqlite3.connect(DB_PATH)
+
+    try:
+        connection.execute(
+            """
+            INSERT INTO sessions (
+                session_id,
+                device_name,
+                language,
+                created_at
+            )
+            VALUES (?, ?, ?, ?)
+            """,
+            (session_id, device_name, language, created_at)
+        )
+
+        connection.commit()
+
+    finally:
+        connection.close()
+
+
+def get_session(session_id):
+    connection = sqlite3.connect(DB_PATH)
+    connection.row_factory = sqlite3.Row
+
+    try:
+        cursor = connection.execute(
+            """
+            SELECT session_id, device_name, language, created_at
+            FROM sessions
+            WHERE session_id = ?
+            """,
+            (session_id,)
+        )
+
+        row = cursor.fetchone()
+        return dict(row) if row else None
+
+
+    finally:
+
+        connection.close()
+
+
+def delete_session_record(session_id):
+    connection = sqlite3.connect(DB_PATH)
+
+    try:
+
+        cursor = connection.execute(
+
+            "DELETE FROM sessions WHERE session_id = ?",
+
+            (session_id,)
+
+        )
+
+        connection.commit()
+
+        return cursor.rowcount > 0
+
+
+    finally:
+
+        connection.close()
