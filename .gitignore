@@ -179,3 +179,35 @@ cython_debug/
 #  refer to https://docs.cursor.com/context/ignore-files
 .cursorignore
 .cursorindexingignore
+
+
+# =============================================
+# Multimedia AI Vision Assistant - Project Rules
+# =============================================
+
+# Local environment variables and API secrets
+.env.*
+!.env.example
+
+# SQLite databases and temporary files
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# Generated camera frames and FAISS indexes
+/backend/data/frames/
+/backend/data/faiss/
+
+# Local PyCharm settings
+.idea/
+
+# AI model weights
+*.pt
+*.pth
+*.onnx
+
+# Temporary media recordings
+/backend/data/recordings/
