@@ -1,7 +1,7 @@
 
 import sqlite3
 from pathlib import Path
-
+import json
 
 # Location of our SQLite database file
 DB_PATH = (
@@ -180,6 +180,25 @@ def delete_frame_record(frame_id):
         connection.execute(
             "DELETE FROM frames WHERE frame_id = ?",
             (frame_id,)
+        )
+
+        connection.commit()
+
+    finally:
+        connection.close()
+
+
+def update_frame_objects(frame_id, objects):
+    connection = sqlite3.connect(DB_PATH)
+
+    try:
+        connection.execute(
+            """
+            UPDATE frames
+            SET objects_json = ?
+            WHERE frame_id = ?
+            """,
+            (json.dumps(objects), frame_id)
         )
 
         connection.commit()

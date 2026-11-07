@@ -3,6 +3,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
+from ultralytics import YOLO
+from backend.app.object_detector import detect_objects
 
 import cv2
 
@@ -42,6 +44,8 @@ def import_test_video(video_path):
         language="en",
         created_at=timestamp,
     )
+    # Load YOLO only once for the whole video
+    model = YOLO("yolo11s.pt")
 
     sample_interval = max(1, round(fps))
     duplicate_threshold = 5.0
@@ -108,6 +112,18 @@ def import_test_video(video_path):
                     temporary_image,
                     session_id,
                 )
+                # Detect objects in this selected frame
+                objects = detect_objects(frame, model)
+
+                # Store detected objects in SQLite
+                database.update_frame_objects(frame_id, objects)
+
+                # Print objects for testing
+                object_names = [obj["name"] for obj in objects]
+
+                print(f"YOLO detected: {object_names}")
+
+
 
                 saved_count += 1
                 last_saved_frame = frame.copy()

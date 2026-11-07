@@ -212,5 +212,11 @@ cython_debug/
 # Temporary media recordings
 /backend/data/recordings/
 
-backend/data/test_video.mp4
-backend/data/blur_review/
+# Local OpenCV test files
+/backend/data/test_video.mp4
+/backend/data/blur_review/
+
+# Temporary YOLO results
+/backend/data/yolo_preview.jpg
+/backend/data/yolo_comparison/
+/backend/data/yolo_review/
