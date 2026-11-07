@@ -101,3 +101,45 @@ def test_delete_nonexistent_session():
     assert response.json() == {
         "detail": "Session not found"
     }
+
+def test_status_counts_sessions():
+
+    # At first, the temporary database is empty
+    response = client.get("/api/v1/status")
+
+    assert response.status_code == 200
+
+    assert response.json() == {
+        "backend": "running",
+        "database": "connected",
+        "retention_minutes": 30,
+        "active_sessions": 0
+    }
+
+    # Create a session
+    create_response = client.post(
+        "/api/v1/sessions",
+        json={
+            "device_name": "Test Phone",
+            "language": "en"
+        }
+    )
+
+    assert create_response.status_code == 201
+
+    session_id = create_response.json()["session_id"]
+
+    # Check the count increased
+    response = client.get("/api/v1/status")
+    assert response.json()["active_sessions"] == 1
+
+    # Delete the session
+    delete_response = client.delete(
+        f"/api/v1/sessions/{session_id}"
+    )
+
+    assert delete_response.status_code == 200
+
+    # Check the count decreased
+    response = client.get("/api/v1/status")
+    assert response.json()["active_sessions"] == 0

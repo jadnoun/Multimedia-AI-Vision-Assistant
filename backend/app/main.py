@@ -6,11 +6,15 @@ from uuid import uuid4
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 
+import sqlite3
+
 from backend.app.database import (
     initialize_database,
     save_session,
-    delete_session_record
+    delete_session_record,
+    count_sessions
 )
+
 
 
 # Create the FastAPI application
@@ -78,4 +82,23 @@ def delete_session(session_id: str):
     return {
         "message": "Session deleted successfully",
         "session_id": session_id
+    }
+
+
+@app.get("/api/v1/status")
+def get_status():
+
+    try:
+        active_sessions = count_sessions()
+        database_status = "connected"
+
+    except sqlite3.Error:
+        active_sessions = None
+        database_status = "disconnected"
+
+    return {
+        "backend": "running",
+        "database": database_status,
+        "retention_minutes": 30,
+        "active_sessions": active_sessions
     }

@@ -100,3 +100,16 @@ def delete_session_record(session_id):
     finally:
 
         connection.close()
+
+def count_sessions():
+    connection = sqlite3.connect(DB_PATH)
+
+    try:
+        cursor = connection.execute(
+            "SELECT COUNT(*) FROM sessions"
+        )
+
+        return cursor.fetchone()[0]
+
+    finally:
+        connection.close()
