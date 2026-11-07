@@ -8,6 +8,11 @@ from pydantic import BaseModel
 
 import sqlite3
 
+import asyncio
+from contextlib import asynccontextmanager, suppress
+
+from backend.app.frame_storage import cleanup_expired_frames
+
 from backend.app.database import (
     initialize_database,
     save_session,
@@ -15,12 +20,51 @@ from backend.app.database import (
     count_sessions
 )
 
+async def periodic_frame_cleanup():
+    while True:
+        try:
+            deleted_count = cleanup_expired_frames()
+
+            if deleted_count > 0:
+                print(
+                    f"Automatic cleanup: "
+                    f"{deleted_count} expired frame(s) deleted."
+                )
+
+        except Exception as error:
+            print(f"Frame cleanup error: {error}")
+
+        # Check again after 60 seconds
+        await asyncio.sleep(60)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # Start cleanup when FastAPI starts
+    cleanup_task = asyncio.create_task(
+        periodic_frame_cleanup()
+    )
+
+    try:
+        yield
+
+    finally:
+        # Stop cleanup when FastAPI stops
+        cleanup_task.cancel()
+
+        with suppress(asyncio.CancelledError):
+            await cleanup_task
+
+
+
+
 
 
 # Create the FastAPI application
 app = FastAPI(
     title="Multimedia AI Vision Assistant Backend",
-    version="1.0.0"
+    version="1.0.0",
+    lifespan=lifespan
 )
 
 

@@ -11,6 +11,7 @@ DB_PATH = (
 )
 
 
+
 def initialize_database():
     # Create the data folder if it does not exist
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -18,6 +19,7 @@ def initialize_database():
     connection = sqlite3.connect(DB_PATH)
 
     try:
+        # Table for Android sessions
         connection.execute("""
             CREATE TABLE IF NOT EXISTS sessions (
                 session_id TEXT PRIMARY KEY,
@@ -27,10 +29,24 @@ def initialize_database():
             )
         """)
 
+        # Table for stored camera frames
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS frames (
+                frame_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL,
+                image_path TEXT NOT NULL,
+                captured_at TEXT NOT NULL,
+                saved_at TEXT NOT NULL,
+                ocr_text TEXT NOT NULL DEFAULT '',
+                objects_json TEXT NOT NULL DEFAULT '[]'
+            )
+        """)
+
         connection.commit()
 
     finally:
         connection.close()
+
 
 
 def save_session(session_id, device_name, language, created_at):
@@ -110,6 +126,63 @@ def count_sessions():
         )
 
         return cursor.fetchone()[0]
+
+    finally:
+        connection.close()
+
+def insert_frame(session_id, image_path, captured_at, saved_at):
+    connection = sqlite3.connect(DB_PATH)
+
+    try:
+        cursor = connection.execute(
+            """
+            INSERT INTO frames (
+                session_id,
+                image_path,
+                captured_at,
+                saved_at
+            )
+            VALUES (?, ?, ?, ?)
+            """,
+            (session_id, image_path, captured_at, saved_at)
+        )
+
+        connection.commit()
+        return cursor.lastrowid
+
+    finally:
+        connection.close()
+
+def get_expired_frames(cutoff_timestamp):
+    connection = sqlite3.connect(DB_PATH)
+    connection.row_factory = sqlite3.Row
+
+    try:
+        cursor = connection.execute(
+            """
+            SELECT frame_id, image_path
+            FROM frames
+            WHERE saved_at <= ?
+            """,
+            (cutoff_timestamp,)
+        )
+
+        return [dict(row) for row in cursor.fetchall()]
+
+    finally:
+        connection.close()
+
+
+def delete_frame_record(frame_id):
+    connection = sqlite3.connect(DB_PATH)
+
+    try:
+        connection.execute(
+            "DELETE FROM frames WHERE frame_id = ?",
+            (frame_id,)
+        )
+
+        connection.commit()
 
     finally:
         connection.close()
