@@ -4,3 +4,4 @@ pytest
 httpx
 opencv-python
 ultralytics
+easyocr

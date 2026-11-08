@@ -220,3 +220,10 @@ cython_debug/
 /backend/data/yolo_preview.jpg
 /backend/data/yolo_comparison/
 /backend/data/yolo_review/
+
+/backend/data/ocr_samples/
+
+# OCR local test files
+/backend/data/ocr_samples/
+/backend/data/ocr_test_frame.jpg
+/backend/data/ocr_enhanced_frame.jpg
