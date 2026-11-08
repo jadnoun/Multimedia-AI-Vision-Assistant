@@ -5,3 +5,4 @@ httpx
 opencv-python
 ultralytics
 easyocr
+python-multipart

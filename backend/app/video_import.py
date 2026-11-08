@@ -1,23 +1,18 @@
 
 from datetime import datetime, timezone
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from uuid import uuid4
-from ultralytics import YOLO
-from backend.app.object_detector import detect_objects
 
 import cv2
+import easyocr
+from ultralytics import YOLO
 
 from backend.app import database
+from backend.app.frame_processor import process_frame
 from backend.app.frame_selector import (
     calculate_sharpness,
     calculate_difference,
 )
-from backend.app.frame_storage import save_frame_from_file
-
-import easyocr
-
-from backend.app.text_recognizer import extract_text
 
 
 def import_test_video(video_path):
@@ -32,10 +27,10 @@ def import_test_video(video_path):
         video.release()
         raise RuntimeError("Could not determine video FPS")
 
-    # Prepare SQLite
+    # Initialize SQLite database
     database.initialize_database()
 
-    # Create a session for this local video test
+    # Create a session for this test video
     session_id = f"session_{uuid4().hex}"
 
     timestamp = datetime.now(timezone.utc).isoformat(
@@ -48,9 +43,12 @@ def import_test_video(video_path):
         language="en",
         created_at=timestamp,
     )
-    # Load YOLO only once for the whole video
+
+    # Load YOLO11s only once
+    print("Loading YOLO11s...")
     model = YOLO("yolo11s.pt")
 
+    # Load EasyOCR only once (CPU)
     print("Loading EasyOCR...")
     reader = easyocr.Reader(["en", "fr"], gpu=False)
 
@@ -66,89 +64,76 @@ def import_test_video(video_path):
     last_saved_frame = None
 
     try:
-        # Temporary JPEG used by our existing storage function
-        with TemporaryDirectory() as temporary_folder:
-            temporary_image = (
-                Path(temporary_folder) / "candidate.jpg"
-            )
+        while True:
+            success, frame = video.read()
 
-            while True:
-                success, frame = video.read()
+            if not success:
+                break
 
-                if not success:
-                    break
+            current_number = frame_number
+            frame_number += 1
 
-                current_number = frame_number
-                frame_number += 1
+            # Sample one frame per second
+            if current_number % sample_interval != 0:
+                continue
 
-                # Sample one frame every second
-                if current_number % sample_interval != 0:
+            sampled_count += 1
+            seconds = current_number / fps
+
+            # Calculate frame sharpness
+            sharpness = calculate_sharpness(frame)
+
+            # Compare with the last saved frame
+            if last_saved_frame is not None:
+                difference = calculate_difference(
+                    frame, last_saved_frame
+                )
+
+                if difference < duplicate_threshold:
+                    duplicate_count += 1
+                    print(
+                        f"{seconds:.1f}s | SKIPPED DUPLICATE"
+                    )
                     continue
 
-                sampled_count += 1
-                seconds = current_number / fps
+            # Low sharpness is a warning only
+            quality = (
+                "LOW SHARPNESS"
+                if sharpness < blur_threshold
+                else "OK"
+            )
 
-                sharpness = calculate_sharpness(frame)
+            # Process frame through YOLO + OCR + SQLite
+            result = process_frame(
+                frame=frame,
+                session_id=session_id,
+                yolo_model=model,
+                ocr_reader=reader,
+            )
 
-                # Check whether this resembles the last saved frame
-                if last_saved_frame is not None:
-                    difference = calculate_difference(
-                        frame, last_saved_frame
-                    )
+            frame_id = result["frame_id"]
+            objects = result["objects"]
+            ocr_text = result["ocr_text"]
 
-                    if difference < duplicate_threshold:
-                        duplicate_count += 1
-                        print(
-                            f"{seconds:.1f}s | SKIPPED DUPLICATE"
-                        )
-                        continue
+            object_names = [
+                obj["name"] for obj in objects
+            ]
 
-                # Low sharpness is a warning, not a rejection
-                quality = (
-                    "LOW SHARPNESS"
-                    if sharpness < blur_threshold
-                    else "OK"
-                )
+            saved_count += 1
+            last_saved_frame = frame.copy()
 
-                # Convert the selected frame into a JPEG
-                if not cv2.imwrite(str(temporary_image), frame):
-                    raise RuntimeError("Could not write JPEG")
+            print(
+                f"{seconds:.1f}s | "
+                f"Frame ID: {frame_id} | "
+                f"Sharpness: {sharpness:.2f} | "
+                f"{quality} | SAVED"
+            )
 
-                # Reuse our existing JPEG + SQLite storage
-                frame_id = save_frame_from_file(
-                    temporary_image,
-                    session_id,
-                )
-                # Detect objects in this selected frame
-                objects = detect_objects(frame, model)
-
-                # Store detected objects in SQLite
-                database.update_frame_objects(frame_id, objects)
-
-                # Extract visible text from the same frame
-                ocr_text = extract_text(frame, reader)
-
-                # Store recognized text in SQLite
-                database.update_frame_ocr_text(frame_id, ocr_text)
-
-                print(f"OCR text: {ocr_text or 'No text detected'}")
-
-                # Print objects for testing
-                object_names = [obj["name"] for obj in objects]
-
-                print(f"YOLO detected: {object_names}")
-
-
-
-                saved_count += 1
-                last_saved_frame = frame.copy()
-
-                print(
-                    f"{seconds:.1f}s | "
-                    f"Frame ID: {frame_id} | "
-                    f"Sharpness: {sharpness:.2f} | "
-                    f"{quality} | SAVED"
-                )
+            print(f"YOLO detected: {object_names}")
+            print(
+                f"OCR text: "
+                f"{ocr_text or 'No text detected'}"
+            )
 
     finally:
         video.release()

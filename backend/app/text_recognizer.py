@@ -10,7 +10,7 @@ def extract_text(frame, reader):
     Extract text from an image using EasyOCR.
     Ignore predictions with confidence below 50%.
     """
-    if frame is None:
+    if frame is None or frame.size == 0:
         raise ValueError("Cannot read text from an empty frame")
 
     results = reader.readtext(frame, detail=1)
