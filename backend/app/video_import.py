@@ -15,6 +15,10 @@ from backend.app.frame_selector import (
 )
 from backend.app.frame_storage import save_frame_from_file
 
+import easyocr
+
+from backend.app.text_recognizer import extract_text
+
 
 def import_test_video(video_path):
     video = cv2.VideoCapture(str(video_path))
@@ -46,6 +50,9 @@ def import_test_video(video_path):
     )
     # Load YOLO only once for the whole video
     model = YOLO("yolo11s.pt")
+
+    print("Loading EasyOCR...")
+    reader = easyocr.Reader(["en", "fr"], gpu=False)
 
     sample_interval = max(1, round(fps))
     duplicate_threshold = 5.0
@@ -117,6 +124,14 @@ def import_test_video(video_path):
 
                 # Store detected objects in SQLite
                 database.update_frame_objects(frame_id, objects)
+
+                # Extract visible text from the same frame
+                ocr_text = extract_text(frame, reader)
+
+                # Store recognized text in SQLite
+                database.update_frame_ocr_text(frame_id, ocr_text)
+
+                print(f"OCR text: {ocr_text or 'No text detected'}")
 
                 # Print objects for testing
                 object_names = [obj["name"] for obj in objects]

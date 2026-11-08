@@ -205,3 +205,30 @@ def update_frame_objects(frame_id, objects):
 
     finally:
         connection.close()
+
+
+
+def update_frame_ocr_text(frame_id: int, text: str):
+    """
+    Save recognized OCR text for an existing frame.
+    """
+    connection = sqlite3.connect(DB_PATH)
+
+    try:
+        cursor = connection.execute(
+            """
+            UPDATE frames
+            SET ocr_text = ?
+            WHERE frame_id = ?
+            """,
+            (text, frame_id)
+        )
+
+        if cursor.rowcount == 0:
+            raise ValueError(f"Frame {frame_id} not found")
+
+        connection.commit()
+
+    finally:
+        connection.close()
+
