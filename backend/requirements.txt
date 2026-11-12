@@ -6,3 +6,5 @@ opencv-python
 ultralytics
 easyocr
 python-multipart
+psycopg[binary]
+python-dotenv
