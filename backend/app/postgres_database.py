@@ -7,6 +7,7 @@ from dotenv import load_dotenv
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
+
 # Find the project's root folder
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
@@ -17,8 +18,6 @@ load_dotenv(PROJECT_ROOT / ".env.local")
 def get_postgres_connection():
     """
     Create a connection to our PostgreSQL database.
-
-    Connection information comes from .env.local.
     """
 
     required_settings = [
@@ -54,8 +53,6 @@ def get_postgres_connection():
     return connection
 
 
-
-
 def save_session(session_id, device_name, language, created_at):
     """Save a session in PostgreSQL."""
 
@@ -70,7 +67,7 @@ def save_session(session_id, device_name, language, created_at):
             )
             VALUES (%s, %s, %s, %s)
             """,
-            (session_id, device_name, language, created_at)
+            (session_id, device_name, language, created_at),
         )
 
 
@@ -84,7 +81,7 @@ def get_session(session_id):
             FROM sessions
             WHERE session_id = %s
             """,
-            (session_id,)
+            (session_id,),
         )
 
         return cursor.fetchone()
@@ -96,7 +93,7 @@ def delete_session_record(session_id):
     with get_postgres_connection() as connection:
         cursor = connection.execute(
             "DELETE FROM sessions WHERE session_id = %s",
-            (session_id,)
+            (session_id,),
         )
 
         return cursor.rowcount > 0
@@ -114,7 +111,7 @@ def count_sessions():
 
 
 def insert_frame(session_id, image_path, captured_at, saved_at):
-    """Save frame metadata and return the new frame ID."""
+    """Save frame metadata and return its new ID."""
 
     with get_postgres_connection() as connection:
         cursor = connection.execute(
@@ -128,7 +125,7 @@ def insert_frame(session_id, image_path, captured_at, saved_at):
             VALUES (%s, %s, %s, %s)
             RETURNING frame_id
             """,
-            (session_id, image_path, captured_at, saved_at)
+            (session_id, image_path, captured_at, saved_at),
         )
 
         return cursor.fetchone()["frame_id"]
@@ -144,7 +141,7 @@ def update_frame_objects(frame_id, objects):
             SET objects_json = %s
             WHERE frame_id = %s
             """,
-            (Jsonb(objects), frame_id)
+            (Jsonb(objects), frame_id),
         )
 
         if cursor.rowcount == 0:
@@ -161,7 +158,29 @@ def update_frame_ocr_text(frame_id, text):
             SET ocr_text = %s
             WHERE frame_id = %s
             """,
-            (text, frame_id)
+            (text, frame_id),
+        )
+
+        if cursor.rowcount == 0:
+            raise ValueError(f"Frame {frame_id} not found")
+
+
+def update_frame_analysis(frame_id, objects, ocr_text):
+    """
+    Save YOLO objects and OCR text together
+    in one PostgreSQL transaction.
+    """
+
+    with get_postgres_connection() as connection:
+        cursor = connection.execute(
+            """
+            UPDATE frames
+            SET
+                objects_json = %s,
+                ocr_text = %s
+            WHERE frame_id = %s
+            """,
+            (Jsonb(objects), ocr_text, frame_id),
         )
 
         if cursor.rowcount == 0:
@@ -178,7 +197,7 @@ def get_expired_frames(cutoff_timestamp):
             FROM frames
             WHERE saved_at <= %s
             """,
-            (cutoff_timestamp,)
+            (cutoff_timestamp,),
         )
 
         return cursor.fetchall()
@@ -190,5 +209,5 @@ def delete_frame_record(frame_id):
     with get_postgres_connection() as connection:
         connection.execute(
             "DELETE FROM frames WHERE frame_id = %s",
-            (frame_id,)
+            (frame_id,),
         )

@@ -7,7 +7,7 @@ import numpy as np
 from backend.app import postgres_frame_processor
 
 
-def test_process_frame(monkeypatch):
+def test_process_frame(monkeypatch, tmp_path):
     # Create a dummy image
     frame = np.zeros(
         (100, 100, 3),
@@ -16,11 +16,10 @@ def test_process_frame(monkeypatch):
 
     session_id = "session_test_123"
 
-    # Fake preloaded AI models
+    # Fake AI models
     yolo_model = object()
     ocr_reader = object()
 
-    # Fake YOLO results
     objects = [
         {
             "name": "laptop",
@@ -28,71 +27,73 @@ def test_process_frame(monkeypatch):
         }
     ]
 
-    # Fake EasyOCR results
     ocr_text = "Lenovo"
 
-    # Mock all external operations
+    # Mock session validation
     mock_session = Mock(
         return_value={"session_id": session_id}
     )
 
+    # Mock YOLO and OCR
     mock_detector = Mock(return_value=objects)
     mock_ocr = Mock(return_value=ocr_text)
 
-    def fake_save_frame(source_image, saved_session_id):
-        # The temporary JPEG must exist when saving
+    # Mock JPEG storage
+    saved_image = tmp_path / "frame_123.jpg"
+
+    def fake_save_frame(
+        source_image,
+        saved_session_id,
+        *,
+        include_path=False,
+    ):
         assert Path(source_image).is_file()
         assert saved_session_id == session_id
+        assert include_path is True
 
-        return 123
+        # Simulate a saved JPEG
+        saved_image.write_bytes(
+            Path(source_image).read_bytes()
+        )
+
+        return 123, saved_image
 
     mock_save = Mock(side_effect=fake_save_frame)
 
-    mock_update_objects = Mock()
-    mock_update_ocr = Mock()
+    # Mock the combined database update
+    mock_update_analysis = Mock()
 
-    # Replace PostgreSQL session lookup
     monkeypatch.setattr(
         postgres_frame_processor.database,
         "get_session",
         mock_session,
     )
 
-    # Replace actual YOLO processing
     monkeypatch.setattr(
         postgres_frame_processor,
         "detect_objects",
         mock_detector,
     )
 
-    # Replace actual OCR processing
     monkeypatch.setattr(
         postgres_frame_processor,
         "extract_text",
         mock_ocr,
     )
 
-    # Replace PostgreSQL frame storage
     monkeypatch.setattr(
         postgres_frame_processor,
         "save_frame_from_file",
         mock_save,
     )
 
-    # Replace PostgreSQL metadata updates
     monkeypatch.setattr(
         postgres_frame_processor.database,
-        "update_frame_objects",
-        mock_update_objects,
+        "update_frame_analysis",
+        mock_update_analysis,
     )
 
-    monkeypatch.setattr(
-        postgres_frame_processor.database,
-        "update_frame_ocr_text",
-        mock_update_ocr,
-    )
-
-    # Execute our PostgreSQL frame processor
+    # Run the processor
     result = postgres_frame_processor.process_frame(
         frame=frame,
         session_id=session_id,
@@ -100,15 +101,18 @@ def test_process_frame(monkeypatch):
         ocr_reader=ocr_reader,
     )
 
-    # Verify returned results
+    # Verify results
     assert result["frame_id"] == 123
     assert result["objects"] == objects
     assert result["ocr_text"] == "Lenovo"
 
+    # Verify saved JPEG
+    assert saved_image.is_file()
+
     # Verify session validation
     mock_session.assert_called_once_with(session_id)
 
-    # Verify YOLO and OCR were called
+    # Verify YOLO and OCR
     mock_detector.assert_called_once_with(
         frame,
         yolo_model,
@@ -119,16 +123,12 @@ def test_process_frame(monkeypatch):
         ocr_reader,
     )
 
-    # Verify JPEG was saved
+    # Verify storage
     mock_save.assert_called_once()
 
-    # Verify PostgreSQL metadata updates
-    mock_update_objects.assert_called_once_with(
+    # Verify combined PostgreSQL update
+    mock_update_analysis.assert_called_once_with(
         123,
         objects,
-    )
-
-    mock_update_ocr.assert_called_once_with(
-        123,
         "Lenovo",
     )
