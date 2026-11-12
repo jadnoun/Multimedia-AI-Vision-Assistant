@@ -38,11 +38,6 @@ from backend.app.postgres_frame_storage import (
     cleanup_expired_frames,
 )
 
-# Temporary support for cleaning old SQLite frames
-from backend.app.frame_storage import (
-    cleanup_expired_frames as cleanup_legacy_sqlite_frames,
-)
-
 
 # Maximum JPEG upload size: 10 MB
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
@@ -54,33 +49,25 @@ MAX_IMAGE_PIXELS = 20_000_000
 processing_lock = Lock()
 
 
-# Automatically delete expired frames every 60 seconds
+# Automatically delete expired PostgreSQL frames every 60 seconds
 async def periodic_frame_cleanup():
     while True:
+        try:
+            # Run PostgreSQL cleanup outside the event loop
+            deleted_count = await asyncio.to_thread(
+                cleanup_expired_frames
+            )
 
-        # Clean PostgreSQL frames and old SQLite frames
-        cleanup_jobs = (
-            ("PostgreSQL", cleanup_expired_frames),
-            ("Legacy SQLite", cleanup_legacy_sqlite_frames),
-        )
-
-        for database_name, cleanup_function in cleanup_jobs:
-            try:
-                # Run database/file cleanup outside the event loop
-                deleted_count = await asyncio.to_thread(
-                    cleanup_function
-                )
-
-                if deleted_count > 0:
-                    print(
-                        f"{database_name} cleanup: "
-                        f"{deleted_count} expired frame(s) deleted."
-                    )
-
-            except Exception as error:
+            if deleted_count > 0:
                 print(
-                    f"{database_name} cleanup error: {error}"
+                    f"PostgreSQL cleanup: "
+                    f"{deleted_count} expired frame(s) deleted."
                 )
+
+        except Exception as error:
+            print(
+                f"PostgreSQL cleanup error: {error}"
+            )
 
         # Check again after 60 seconds
         await asyncio.sleep(60)

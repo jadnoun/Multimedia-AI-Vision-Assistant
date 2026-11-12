@@ -7,8 +7,11 @@ import cv2
 import easyocr
 from ultralytics import YOLO
 
-from backend.app import database
-from backend.app.frame_processor import process_frame
+# PostgreSQL database and frame processing
+from backend.app import postgres_database as database
+from backend.app.postgres_frame_processor import process_frame
+
+# Frame quality and duplicate detection
 from backend.app.frame_selector import (
     calculate_sharpness,
     calculate_difference,
@@ -27,15 +30,10 @@ def import_test_video(video_path):
         video.release()
         raise RuntimeError("Could not determine video FPS")
 
-    # Initialize SQLite database
-    database.initialize_database()
-
-    # Create a session for this test video
+    # Create a PostgreSQL session for this test video
     session_id = f"session_{uuid4().hex}"
 
-    timestamp = datetime.now(timezone.utc).isoformat(
-        timespec="seconds"
-    ).replace("+00:00", "Z")
+    timestamp = datetime.now(timezone.utc)
 
     database.save_session(
         session_id=session_id,
@@ -103,7 +101,7 @@ def import_test_video(video_path):
                 else "OK"
             )
 
-            # Process frame through YOLO + OCR + SQLite
+            # Process frame through YOLO + OCR + PostgreSQL
             result = process_frame(
                 frame=frame,
                 session_id=session_id,
