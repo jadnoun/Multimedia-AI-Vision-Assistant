@@ -1,6 +1,5 @@
 
 import asyncio
-import sqlite3
 
 from contextlib import asynccontextmanager, suppress
 from datetime import datetime, timezone
@@ -11,6 +10,7 @@ from uuid import uuid4
 import cv2
 import easyocr
 import numpy as np
+import psycopg
 
 from fastapi import (
     FastAPI,
@@ -22,15 +22,26 @@ from fastapi import (
 from pydantic import BaseModel
 from ultralytics import YOLO
 
-from backend.app.database import (
-    initialize_database,
+# PostgreSQL session management
+from backend.app.postgres_database import (
     save_session,
     get_session,
     delete_session_record,
     count_sessions,
 )
-from backend.app.frame_processor import process_frame
-from backend.app.frame_storage import cleanup_expired_frames
+
+# PostgreSQL AI processing
+from backend.app.postgres_frame_processor import process_frame
+
+# PostgreSQL 30-minute frame cleanup
+from backend.app.postgres_frame_storage import (
+    cleanup_expired_frames,
+)
+
+# Temporary support for cleaning old SQLite frames
+from backend.app.frame_storage import (
+    cleanup_expired_frames as cleanup_legacy_sqlite_frames,
+)
 
 
 # Maximum JPEG upload size: 10 MB
@@ -43,25 +54,43 @@ MAX_IMAGE_PIXELS = 20_000_000
 processing_lock = Lock()
 
 
+# Automatically delete expired frames every 60 seconds
 async def periodic_frame_cleanup():
     while True:
-        try:
-            deleted_count = cleanup_expired_frames()
 
-            if deleted_count > 0:
-                print(
-                    f"Automatic cleanup: "
-                    f"{deleted_count} expired frame(s) deleted."
+        # Clean PostgreSQL frames and old SQLite frames
+        cleanup_jobs = (
+            ("PostgreSQL", cleanup_expired_frames),
+            ("Legacy SQLite", cleanup_legacy_sqlite_frames),
+        )
+
+        for database_name, cleanup_function in cleanup_jobs:
+            try:
+                # Run database/file cleanup outside the event loop
+                deleted_count = await asyncio.to_thread(
+                    cleanup_function
                 )
 
-        except Exception as error:
-            print(f"Frame cleanup error: {error}")
+                if deleted_count > 0:
+                    print(
+                        f"{database_name} cleanup: "
+                        f"{deleted_count} expired frame(s) deleted."
+                    )
 
+            except Exception as error:
+                print(
+                    f"{database_name} cleanup error: {error}"
+                )
+
+        # Check again after 60 seconds
         await asyncio.sleep(60)
 
 
+# Manage FastAPI startup and shutdown
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+
+    # Start automatic frame cleanup
     cleanup_task = asyncio.create_task(
         periodic_frame_cleanup()
     )
@@ -70,6 +99,7 @@ async def lifespan(app: FastAPI):
         yield
 
     finally:
+        # Stop cleanup when FastAPI shuts down
         cleanup_task.cancel()
 
         with suppress(asyncio.CancelledError):
@@ -84,11 +114,7 @@ app = FastAPI(
 )
 
 
-# Initialize SQLite
-initialize_database()
-
-
-# Health check
+# Health check endpoint
 @app.get("/api/v1/health")
 def health_check():
     return {
@@ -97,21 +123,23 @@ def health_check():
     }
 
 
-# Session request structure
+# Define the session JSON structure
 class CreateSessionRequest(BaseModel):
     language: Literal["en", "fr", "ar"]
     device_name: str | None = None
 
 
-# Create a new session
+# Create a new PostgreSQL session
 @app.post("/api/v1/sessions", status_code=201)
 def create_session(request: CreateSessionRequest):
+
+    # Generate a unique session ID
     session_id = "session_" + uuid4().hex
 
-    created_at = datetime.now(timezone.utc).isoformat(
-        timespec="seconds"
-    ).replace("+00:00", "Z")
+    # PostgreSQL supports timezone-aware datetime objects
+    created_at = datetime.now(timezone.utc)
 
+    # Save session in PostgreSQL
     save_session(
         session_id=session_id,
         device_name=request.device_name,
@@ -119,10 +147,15 @@ def create_session(request: CreateSessionRequest):
         created_at=created_at,
     )
 
+    # Return a consistent ISO 8601 UTC timestamp
+    created_at_text = created_at.isoformat(
+        timespec="seconds"
+    ).replace("+00:00", "Z")
+
     return {
         "session_id": session_id,
         "language": request.language,
-        "created_at": created_at,
+        "created_at": created_at_text,
     }
 
 
@@ -132,14 +165,15 @@ def upload_frame(
     session_id: str = Form(...),
     image: UploadFile = File(...),
 ):
-    # Step 1: Verify the session exists
+
+    # Step 1: Verify that the session exists in PostgreSQL
     if get_session(session_id) is None:
         raise HTTPException(
             status_code=404,
             detail="Session not found",
         )
 
-    # Step 2: Accept only JPEG uploads
+    # Step 2: Accept JPEG uploads only
     if image.content_type not in (
         "image/jpeg",
         "image/jpg",
@@ -149,7 +183,7 @@ def upload_frame(
             detail="Only JPEG images are supported",
         )
 
-    # Step 3: Read only up to the allowed size + 1 byte
+    # Step 3: Read the image with a 10 MB limit
     image_bytes = image.file.read(MAX_IMAGE_BYTES + 1)
 
     if not image_bytes:
@@ -164,14 +198,14 @@ def upload_frame(
             detail="Image exceeds the 10 MB limit",
         )
 
-    # Confirm that the actual data starts like a JPEG
+    # Check the JPEG file signature
     if not image_bytes.startswith(b"\xff\xd8\xff"):
         raise HTTPException(
             status_code=415,
             detail="Uploaded file is not a valid JPEG",
         )
 
-    # Step 4: Decode the JPEG using OpenCV
+    # Step 4: Decode the uploaded JPEG using OpenCV
     image_array = np.frombuffer(
         image_bytes,
         dtype=np.uint8,
@@ -191,6 +225,7 @@ def upload_frame(
             detail="Could not decode JPEG image",
         )
 
+    # Check image resolution
     height, width = frame.shape[:2]
 
     if height * width > MAX_IMAGE_PIXELS:
@@ -199,19 +234,25 @@ def upload_frame(
             detail="Image resolution is too large",
         )
 
-    # Step 5: Load AI models once and reuse them
-    # Synchronous endpoint runs in FastAPI's thread pool.
-    # The lock prevents simultaneous access to shared models.
+    # Step 5: Load AI models only once and reuse them
+    # This endpoint is synchronous, so FastAPI runs it
+    # in its thread pool.
     with processing_lock:
+
         if not hasattr(app.state, "ai_models"):
+
             print("Loading YOLO11s and EasyOCR...")
 
+            # Load YOLO11s
             yolo_model = YOLO("yolo11s.pt")
+
+            # Load EasyOCR
             ocr_reader = easyocr.Reader(
                 ["en", "fr"],
                 gpu=False,
             )
 
+            # Save models for future requests
             app.state.ai_models = (
                 yolo_model,
                 ocr_reader,
@@ -219,9 +260,10 @@ def upload_frame(
 
             print("AI models loaded successfully.")
 
+        # Retrieve already loaded models
         yolo_model, ocr_reader = app.state.ai_models
 
-        # Step 6: Process and save the image
+        # Step 6: Process image and save to PostgreSQL
         result = process_frame(
             frame=frame,
             session_id=session_id,
@@ -229,7 +271,7 @@ def upload_frame(
             ocr_reader=ocr_reader,
         )
 
-    # Step 7: Return the processing results
+    # Step 7: Return processing results to Android
     return {
         "frame_id": result["frame_id"],
         "session_id": session_id,
@@ -238,9 +280,10 @@ def upload_frame(
     }
 
 
-# Delete a session
+# Delete a session from PostgreSQL
 @app.delete("/api/v1/sessions/{session_id}")
 def delete_session(session_id: str):
+
     deleted = delete_session_record(session_id)
 
     if not deleted:
@@ -255,14 +298,16 @@ def delete_session(session_id: str):
     }
 
 
-# Backend status
+# PostgreSQL backend status
 @app.get("/api/v1/status")
 def get_status():
+
     try:
+        # Count sessions stored in PostgreSQL
         active_sessions = count_sessions()
         database_status = "connected"
 
-    except sqlite3.Error:
+    except psycopg.Error:
         active_sessions = None
         database_status = "disconnected"
 

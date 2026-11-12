@@ -1,71 +1,101 @@
 
+from unittest.mock import Mock
+
 import cv2
 import numpy as np
 import pytest
 
 from fastapi.testclient import TestClient
-from unittest.mock import Mock
 
-from backend.app import database, main
+from backend.app import main
+from backend.app import postgres_database as pg
 
 
 @pytest.fixture
-def test_setup(tmp_path, monkeypatch):
-    # Use a separate temporary database for testing
-    monkeypatch.setattr(
-        database,
-        "DB_PATH",
-        tmp_path / "test_vision.sqlite3"
-    )
+def test_setup(monkeypatch):
+    """
+    Prepare an isolated PostgreSQL API test.
 
-    database.initialize_database()
+    PostgreSQL connections are redirected to
+    vision_assistant_test by conftest.py.
+    """
 
-    # Pretend the AI models are already loaded
+    # Extra safety: verify the database name
+    with pg.get_postgres_connection() as connection:
+        database_name = connection.execute(
+            "SELECT current_database() AS name"
+        ).fetchone()["name"]
+
+    if database_name != "vision_assistant_test":
+        raise RuntimeError(
+            "Refusing to run against the main database"
+        )
+
+    # Pretend AI models are already loaded.
+    # We do not want to load real YOLO or EasyOCR.
     monkeypatch.setattr(
         main.app.state,
         "ai_models",
         (object(), object()),
-        raising=False
+        raising=False,
     )
 
-    # Mock processing to avoid loading real AI models
-    mock_processor = Mock(return_value={
-        "frame_id": 123,
-        "objects": [
-            {"name": "laptop", "confidence": 0.95}
-        ],
-        "ocr_text": "Lenovo"
-    })
+    # Replace actual AI processing with test results
+    mock_processor = Mock(
+        return_value={
+            "frame_id": 123,
+            "objects": [
+                {
+                    "name": "laptop",
+                    "confidence": 0.95,
+                }
+            ],
+            "ocr_text": "Lenovo",
+        }
+    )
 
     monkeypatch.setattr(
         main,
         "process_frame",
-        mock_processor
+        mock_processor,
     )
 
     client = TestClient(main.app)
 
-    # Create a valid session
+    # Create a PostgreSQL session using our API
     response = client.post(
         "/api/v1/sessions",
         json={
             "language": "en",
-            "device_name": "Automated Test"
-        }
+            "device_name": "PostgreSQL Automated Test",
+        },
     )
 
     assert response.status_code == 201
 
     session_id = response.json()["session_id"]
 
-    return client, session_id, mock_processor
+    try:
+        yield client, session_id, mock_processor
+
+    finally:
+        # Remove the test session afterward
+        pg.delete_session_record(session_id)
+        client.close()
 
 
 def make_test_jpeg():
-    # Generate a small valid JPEG in memory
-    frame = np.zeros((100, 100, 3), dtype=np.uint8)
+    """Create a valid small JPEG in memory."""
 
-    success, encoded = cv2.imencode(".jpg", frame)
+    frame = np.zeros(
+        (100, 100, 3),
+        dtype=np.uint8,
+    )
+
+    success, encoded = cv2.imencode(
+        ".jpg",
+        frame,
+    )
 
     assert success
 
@@ -82,9 +112,9 @@ def test_valid_frame_upload(test_setup):
             "image": (
                 "test.jpg",
                 make_test_jpeg(),
-                "image/jpeg"
+                "image/jpeg",
             )
-        }
+        },
     )
 
     assert response.status_code == 201
@@ -98,6 +128,12 @@ def test_valid_frame_upload(test_setup):
 
     mock_processor.assert_called_once()
 
+    # Verify the correct PostgreSQL session is used
+    assert (
+        mock_processor.call_args.kwargs["session_id"]
+        == session_id
+    )
+
 
 def test_invalid_session(test_setup):
     client, _, mock_processor = test_setup
@@ -109,9 +145,9 @@ def test_invalid_session(test_setup):
             "image": (
                 "test.jpg",
                 make_test_jpeg(),
-                "image/jpeg"
+                "image/jpeg",
             )
-        }
+        },
     )
 
     assert response.status_code == 404
@@ -128,9 +164,9 @@ def test_non_jpeg_upload(test_setup):
             "image": (
                 "test.txt",
                 b"hello world",
-                "text/plain"
+                "text/plain",
             )
-        }
+        },
     )
 
     assert response.status_code == 415
@@ -147,9 +183,9 @@ def test_empty_image(test_setup):
             "image": (
                 "empty.jpg",
                 b"",
-                "image/jpeg"
+                "image/jpeg",
             )
-        }
+        },
     )
 
     assert response.status_code == 400
@@ -166,9 +202,9 @@ def test_corrupted_jpeg(test_setup):
             "image": (
                 "broken.jpg",
                 b"\xff\xd8\xffNOT_A_REAL_IMAGE",
-                "image/jpeg"
+                "image/jpeg",
             )
-        }
+        },
     )
 
     assert response.status_code == 400
@@ -190,9 +226,9 @@ def test_oversized_image(test_setup):
             "image": (
                 "large.jpg",
                 oversized_data,
-                "image/jpeg"
+                "image/jpeg",
             )
-        }
+        },
     )
 
     assert response.status_code == 413

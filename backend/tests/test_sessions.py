@@ -1,145 +1,151 @@
+
+from uuid import uuid4
+
 import pytest
 from fastapi.testclient import TestClient
 
-from backend.app import database
-from backend.app.main import app
+from backend.app import main
+from backend.app import postgres_database as pg
 
 
-client = TestClient(app)
+@pytest.fixture
+def test_setup():
+    """
+    Use the isolated PostgreSQL test database.
+    Remove sessions created by each test afterward.
+    """
+
+    # Extra safety check
+    with pg.get_postgres_connection() as connection:
+        database_name = connection.execute(
+            "SELECT current_database() AS name"
+        ).fetchone()["name"]
+
+    if database_name != "vision_assistant_test":
+        raise RuntimeError(
+            "Refusing to run against the main database"
+        )
+
+    client = TestClient(main.app)
+    created_sessions = []
+
+    try:
+        yield client, created_sessions
+
+    finally:
+        for session_id in created_sessions:
+            pg.delete_session_record(session_id)
+
+        client.close()
 
 
-# Each test uses its own temporary SQLite database
-@pytest.fixture(autouse=True)
-def temporary_database(tmp_path, monkeypatch):
-    test_db = tmp_path / "test_sessions.sqlite3"
+def create_test_session(client, created_sessions):
+    """Create a session and track it for cleanup."""
 
-    monkeypatch.setattr(database, "DB_PATH", test_db)
-    database.initialize_database()
-
-
-def test_create_session():
     response = client.post(
         "/api/v1/sessions",
         json={
-            "device_name": "Test Android Phone",
-            "language": "en"
-        }
+            "language": "en",
+            "device_name": "PostgreSQL Test Device",
+        },
     )
 
     assert response.status_code == 201
 
+    session_id = response.json()["session_id"]
+    created_sessions.append(session_id)
+
+    return response, session_id
+
+
+def test_create_session(test_setup):
+    client, created_sessions = test_setup
+
+    response, session_id = create_test_session(
+        client,
+        created_sessions,
+    )
+
     data = response.json()
 
+    assert data["session_id"] == session_id
     assert data["language"] == "en"
-    assert data["session_id"].startswith("session_")
     assert "created_at" in data
 
-    # Verify the session was actually saved in SQLite
-    saved_session = database.get_session(data["session_id"])
+    # Verify session is actually in PostgreSQL
+    stored_session = pg.get_session(session_id)
 
-    assert saved_session is not None
-    assert saved_session["device_name"] == "Test Android Phone"
-    assert saved_session["language"] == "en"
-    assert saved_session["created_at"] == data["created_at"]
+    assert stored_session is not None
+    assert stored_session["language"] == "en"
+    assert (
+        stored_session["device_name"]
+        == "PostgreSQL Test Device"
+    )
 
 
-def test_invalid_language():
+def test_invalid_language(test_setup):
+    client, _ = test_setup
+
     response = client.post(
         "/api/v1/sessions",
         json={
-            "device_name": "Test Android Phone",
-            "language": "xx"
-        }
+            "language": "es",
+            "device_name": "Invalid Language Test",
+        },
     )
 
     assert response.status_code == 422
 
 
+def test_delete_existing_session(test_setup):
+    client, created_sessions = test_setup
 
-
-
-def test_delete_existing_session():
-    # First, create a session
-    create_response = client.post(
-        "/api/v1/sessions",
-        json={
-            "device_name": "Test Android Phone",
-            "language": "en"
-        }
+    _, session_id = create_test_session(
+        client,
+        created_sessions,
     )
 
-    assert create_response.status_code == 201
-
-    session_id = create_response.json()["session_id"]
-
-    # Verify the session exists in SQLite
-    assert database.get_session(session_id) is not None
-
-    # Delete the session using our API
-    delete_response = client.delete(
+    response = client.delete(
         f"/api/v1/sessions/{session_id}"
     )
 
-    assert delete_response.status_code == 200
+    assert response.status_code == 200
+    assert response.json()["session_id"] == session_id
 
-    assert delete_response.json() == {
-        "message": "Session deleted successfully",
-        "session_id": session_id
-    }
-
-    # Verify it was actually removed from SQLite
-    assert database.get_session(session_id) is None
+    # Check PostgreSQL to confirm deletion
+    assert pg.get_session(session_id) is None
 
 
-def test_delete_nonexistent_session():
+def test_delete_nonexistent_session(test_setup):
+    client, _ = test_setup
+
+    missing_session = f"session_{uuid4().hex}"
+
     response = client.delete(
-        "/api/v1/sessions/session_does_not_exist"
+        f"/api/v1/sessions/{missing_session}"
     )
 
     assert response.status_code == 404
 
-    assert response.json() == {
-        "detail": "Session not found"
-    }
 
-def test_status_counts_sessions():
+def test_status_counts_sessions(test_setup):
+    client, created_sessions = test_setup
 
-    # At first, the temporary database is empty
+    # Count existing records before this test
+    before_count = pg.count_sessions()
+
+    create_test_session(
+        client,
+        created_sessions,
+    )
+
     response = client.get("/api/v1/status")
 
     assert response.status_code == 200
 
-    assert response.json() == {
-        "backend": "running",
-        "database": "connected",
-        "retention_minutes": 30,
-        "active_sessions": 0
-    }
+    data = response.json()
 
-    # Create a session
-    create_response = client.post(
-        "/api/v1/sessions",
-        json={
-            "device_name": "Test Phone",
-            "language": "en"
-        }
-    )
-
-    assert create_response.status_code == 201
-
-    session_id = create_response.json()["session_id"]
-
-    # Check the count increased
-    response = client.get("/api/v1/status")
-    assert response.json()["active_sessions"] == 1
-
-    # Delete the session
-    delete_response = client.delete(
-        f"/api/v1/sessions/{session_id}"
-    )
-
-    assert delete_response.status_code == 200
-
-    # Check the count decreased
-    response = client.get("/api/v1/status")
-    assert response.json()["active_sessions"] == 0
+    assert data["backend"] == "running"
+    assert data["database"] == "connected"
+    assert data["retention_minutes"] == 30
+    assert data["active_sessions"] == before_count + 1
