@@ -1,11 +1,11 @@
-# API Contract v1.2 — Backend Integration Reference
+# API Contract v1.3 — Backend Integration Reference
 ## Multimedia Database – AI Vision Assistant
 
-**Updated:** 12 November 2026  
+**Updated:** 15 November 2026  
 **Backend owner:** Student 1  
 **Client application / interface owner:** Student 2  
 **Backend implementation:** Python FastAPI, PostgreSQL, OpenCV, YOLO11s, EasyOCR  
-**Status:** Development draft; implementation-aligned as of the backend source review on 12 November 2026.
+**Status:** Development draft; updated using backend code and reported tests through 15 November 2026.
 
 > **Purpose:** This document describes what the backend currently provides, the exact HTTP requests and responses clients must use, and the backend features still being developed. It does **not** prescribe a mobile framework, web framework, user-interface design, or client-side implementation technology.
 >
@@ -19,16 +19,16 @@ The client application is responsible for its user-facing features, obtaining ca
 
 **Implemented in the Python backend:**
 
-- FastAPI HTTP application with health, status, session creation/deletion, and JPEG frame-upload endpoints.
+- FastAPI HTTP application with health, status, session creation/deletion, JPEG uploads, time-filtered frame listing, and saved-JPEG retrieval endpoints.
 - PostgreSQL `sessions` and `frames` storage (SQLite is no longer used by the active backend).
 - OpenCV JPEG validation and decoding; YOLO11s object detection; EasyOCR text recognition.
 - Local JPEG storage under `backend/data/frames/` with PostgreSQL frame metadata, detected objects (`objects_json` JSONB), OCR text, and timestamps.
 - AI model reuse across uploads, with a processing lock to avoid concurrent access to shared models.
 - Periodic cleanup of frames older than 30 minutes, scheduled while the FastAPI server is running.
 - A **separate local test-video utility** that samples video frames, measures sharpness, compares frames for duplicates, and processes selected frames through YOLO, OCR, and PostgreSQL. **Its frame-selection behavior is not yet active in the live upload endpoint.**
-- Automated backend tests and real-media testing. The last reported automated run passed **22 tests**; a real 26-frame video import was also successful. This is not proof that unimplemented routes work or that an external client has been connected.
+- Automated backend tests and real-media testing. The latest reported run passed **27 tests** (including five frame-retrieval tests); a real 26-frame video import succeeded, and automatic frame/JPEG expiration was visually verified. Successful Swagger tests verified both retrieval endpoints. These results do not establish that an external client has been connected.
 
-**Planned, NOT implemented in the HTTP API:** time-based frame retrieval; CLIP embeddings; PostgreSQL **pgvector** semantic search; GPT Vision grounded question answering; question history; frame listing and image retrieval; live-streaming protocol; client authentication; dashboard analytics endpoints. **FAISS is not the current planned vector store.**
+**Planned, NOT implemented yet:** true camera capture timestamps; CLIP embeddings; PostgreSQL **pgvector** semantic search; GPT Vision grounded question answering; question history; live-streaming protocol; client authentication; dashboard analytics endpoints. **FAISS is not the current planned vector store.**
 
 ---
 
@@ -83,7 +83,7 @@ The laptop firewall must permit connections on the trusted development network i
 | Encryption | Development HTTP only; no HTTPS configuration in the current backend |
 | Client choice | Any client capable of sending HTTP requests according to these specifications |
 
-**Important processing behavior:** Each successful upload is analyzed and stored separately. The API does not currently enforce frame-rate limits, detect duplicates, accept batches, or accept a camera capture timestamp. Client requests should be paced to avoid overwhelming the laptop CPU. The first upload may take longer while YOLO and EasyOCR initialize.
+**Important processing behavior:** Frame listing and JPEG retrieval are now available, but they are not a streaming API. Each successful upload is analyzed and stored separately. The API does not currently enforce frame-rate limits, detect duplicates, accept batches, or accept a camera capture timestamp. Client requests should be paced to avoid overwhelming the laptop CPU. The first upload may take longer while YOLO and EasyOCR initialize.
 
 ---
 
@@ -98,13 +98,13 @@ The laptop firewall must permit connections on the trusted development network i
 | `DELETE` | `/api/v1/sessions/{session_id}` | **IMPLEMENTED** | Delete session record |
 | `POST` | `/api/v1/questions` | **PLANNED** | Ask a grounded visual question |
 | `GET` | `/api/v1/questions?session_id=...` | **PLANNED** | Retrieve question history |
-| `GET` | `/api/v1/frames?session_id=...` | **PLANNED** | List retained frames, possibly filtered by time |
-| `GET` | `/api/v1/frames/{frame_id}/image` | **PLANNED** | Return stored JPEG bytes |
+| `GET` | `/api/v1/frames?session_id=...` | **IMPLEMENTED** | List retained frames, optionally filtered by capture time |
+| `GET` | `/api/v1/frames/{frame_id}/image?session_id=...` | **IMPLEMENTED** | Return retained JPEG bytes for the supplied session |
 | Streaming / signaling routes | Not defined | **PLANNED** | Future live transport, if required |
 | Semantic retrieval API | Not defined | **PLANNED** | CLIP/pgvector search; may be internal to questions endpoint |
 | Analytics / dashboard API | Not defined | **PLANNED** | Future measurements if agreed |
 
-**`POST /api/v1/frames` exists; `GET /api/v1/frames` does not exist yet.** Do not assume HTTP methods share the same availability.
+**Both `POST /api/v1/frames` and `GET /api/v1/frames` are implemented**, but use different request formats: multipart form data for upload, query parameters for retrieval.
 
 ---
 
@@ -213,14 +213,14 @@ This confirms FastAPI is reachable; it does **not** independently verify model l
 | `objects` | Array | YOLO detections; each item has `name` (string) and `confidence` (number, usually 0–1) |
 | `ocr_text` | String | EasyOCR recognized words joined with spaces; empty string `""` when none |
 
-YOLO currently uses a `0.25` detection confidence threshold. EasyOCR excludes recognized text below `0.50` confidence. Duplicate objects may appear as separate detections. Recognition is probabilistic: an empty `objects` array or empty `ocr_text` does not mean the upload failed.
+No project-specific YOLO confidence override has been confirmed; the model may use its inference-library defaults. EasyOCR excludes recognized text below `0.50` confidence. Duplicate objects may appear as separate detections. Recognition is probabilistic: an empty `objects` array or empty `ocr_text` does not mean the upload failed.
 
 **Backend storage:**
 
 - Stores a JPEG in `backend/data/frames/` under a generated name.
 - Creates a PostgreSQL `frames` row containing `frame_id`, `session_id`, `image_path`, `captured_at`, `saved_at`, `objects_json` (JSONB), and `ocr_text`.
-- The current `captured_at` and `saved_at` both represent **backend storage time**, not the original camera time; this will be revisited when time-based retrieval is implemented.
-- Does **not** return the image bytes or an `image_url`, and does **not** expose frame-history retrieval yet.
+- The current `captured_at` and `saved_at` both represent **backend storage time**, not the original camera time; time-filtered retrieval is implemented, but original camera capture timestamps are still planned.
+- Does **not** return image bytes or an `image_url` from the upload response. Separate `GET` routes now provide frame metadata and JPEG bytes.
 - Runs the AI model processing in a shared lock. Processing can be slower on CPU; allow for network/processing timeouts without assuming a fixed number of seconds.
 
 **Upload error guide:**
@@ -259,6 +259,80 @@ curl -X POST "http://<BACKEND-HOST>:8000/api/v1/frames" \
 **Missing session:** `404`, e.g. `{"detail":"Session not found"}`.
 
 **Privacy/behavior warning:** The current endpoint executes a `DELETE` on the **session database row only**. It does **not explicitly delete saved JPEG files or implement a complete session-data purge**. Behavior of associated frame rows when a session has frames may depend on the PostgreSQL schema/constraints, and has not been established by this contract. Do not display a promise like “all visual data erased” based solely on this response. A full per-session deletion guarantee needs separate backend implementation and testing.
+
+### 5.6 List retained frames, optionally filtered by time
+
+**Request:** `GET /api/v1/frames` — no request body. Query parameters:
+
+| Query parameter | Type | Required | Rules |
+|---|---|---|---|
+| `session_id` | String | Yes | Existing session ID returned by session creation |
+| `start_time` | ISO 8601 datetime | No | Inclusive lower bound for `captured_at`; **must include timezone** (e.g. `Z` or `+02:00`) |
+| `end_time` | ISO 8601 datetime | No | Inclusive upper bound for `captured_at`; **must include timezone** |
+| `limit` | Integer | No | Default `100`; allowed range `1`–`100` |
+
+Example (URL-encode query parameter values when constructing requests):
+
+```text
+GET /api/v1/frames?session_id=<REAL_SESSION_ID>&start_time=2026-11-15T19%3A14%3A00Z&end_time=2026-11-15T19%3A15%3A00Z&limit=5
+```
+
+**Success:** `200 OK`, `application/json`:
+
+```json
+{
+  "session_id": "session_90997066dbcc4e129e452c9f729480eb",
+  "retention_minutes": 30,
+  "items": [
+    {
+      "frame_id": 38,
+      "timestamp": "2026-11-15T19:14:08.033785Z",
+      "ocr_text": "PUSH",
+      "objects": [
+        {"name": "toilet", "confidence": 0.888}
+      ]
+    }
+  ]
+}
+```
+
+This is a real prior test example; the detector incorrectly labeled a trash bin as a toilet. Detection values must not be interpreted as ground truth.
+
+- Returns the **newest frames first**, ordered by `captured_at DESC`, then `frame_id DESC`.
+- Only includes rows with `saved_at > current UTC time - 30 minutes` at query execution. It does **not** return expired frames even if cleanup has not run yet.
+- Returns `{"items": []}` when no unexpired frames match; this is still HTTP `200`.
+- `timestamp` is `captured_at` formatted in **UTC ISO 8601**; it is currently a backend-assigned timestamp, **not the original camera capture time**.
+- `ocr_text` is a string (empty when no text was found); `objects` is an array (empty when no detections were found).
+- **No `image_url` field is currently returned.** To display an image, construct the separate route in Section 5.7 using the returned `frame_id` and the same `session_id`.
+- `404` with `{"detail":"Session not found"}` when session ID is unknown.
+- `422` when required parameters are missing, limit is out of range, a datetime is invalid or lacks timezone information, or `start_time` is after `end_time`. A custom `422` response may use a string `detail`; framework validation errors may use an array.
+
+### 5.7 Retrieve one retained JPEG image
+
+**Request:** `GET /api/v1/frames/{frame_id}/image` — no body.
+
+| Parameter | Location | Required | Meaning |
+|---|---|---|---|
+| `frame_id` | URL path | Yes | Integer frame ID from upload or frame listing |
+| `session_id` | Query string | Yes | Session to which the frame must belong |
+
+Example:
+
+```text
+GET /api/v1/frames/38/image?session_id=session_90997066dbcc4e129e452c9f729480eb
+```
+
+**Success:** HTTP `200 OK` with `Content-Type: image/jpeg` and **binary JPEG data** (not a JSON object and not a local Windows path). The backend currently serves the file inline.
+
+**Error behavior:**
+
+- `404` and `{"detail":"Frame not found or expired"}` if the frame does not exist, does not belong to the given session, or is outside the 30-minute retention window.
+- `404` and `{"detail":"Frame image not found"}` if its stored image path is invalid or the JPEG is missing.
+- `422` for a missing `session_id` or invalid `frame_id` type.
+
+**Access-control limitation:** Requiring a matching `session_id` is basic data isolation, **not authentication**. A user knowing another session ID could potentially access its frames. Restrict use to a trusted development network until authentication/authorization is implemented.
+
+**Important for client developers:** The frame-listing response does not embed JPEG bytes. Make a separate HTTP GET for each displayed image, include the `session_id` query parameter, and expect the image to become unavailable after retention expiry.
 
 ---
 
@@ -300,8 +374,10 @@ An unexpected `500` may return non-JSON plain text. A client must be prepared fo
 3. Send `POST /api/v1/sessions` and store the returned `session_id`.
 4. Obtain a JPEG image and send its bytes to `POST /api/v1/frames` as multipart parts named **`session_id`** and **`image`**.
 5. Read `frame_id`, `objects`, and `ocr_text` from the `201` response and display or otherwise use them in the interface.
-6. Repeat step 4 with other JPEGs if needed, while controlling request frequency; no live-streaming endpoint currently exists.
-7. If ending the session, call `DELETE /api/v1/sessions/{session_id}`, observing the deletion caveat above.
+6. To list recent frames, call `GET /api/v1/frames` with `session_id` and optional time filters (Section 5.6).
+7. To view one retained JPEG, call `GET /api/v1/frames/{frame_id}/image` with the same `session_id` (Section 5.7).
+8. Repeat image uploads if needed, while controlling request frequency; no live-streaming endpoint currently exists.
+9. If ending the session, call `DELETE /api/v1/sessions/{session_id}`, observing the deletion caveat above.
 
 **Important:** The client can implement and validate this entire flow now, regardless of which client-side framework is chosen. Client-side speech features, display design, camera controls, and web layout are outside the API contract; the backend currently returns text/JSON and **does not generate speech/audio**.
 
@@ -362,57 +438,25 @@ Proposed response:
 }
 ```
 
-### 8.3 List retained frames / retrieve by time — PLANNED
-
-`GET /api/v1/frames?session_id=<SESSION_ID>`
-
-The exact query parameters for time filtering are **not set**. Proposed basic response:
-
-```json
-{
-  "session_id": "session_7c76f6a3e69348d6b174b13912e388cf",
-  "retention_minutes": 30,
-  "items": [
-    {
-      "frame_id": 42,
-      "timestamp": "2026-11-12T10:30:15Z",
-      "image_url": "/api/v1/frames/42/image",
-      "ocr_text": "LIBRARY",
-      "objects": [
-        { "name": "door", "confidence": 0.91 }
-      ]
-    }
-  ]
-}
-```
-
-The eventual `image_url` is a backend HTTP route and must **not** be a local filesystem path. This is an **example**, not a promised implemented schema.
-
-### 8.4 Retrieve a stored JPEG — PLANNED
-
-`GET /api/v1/frames/{frame_id}/image`
-
-Proposed success: `200 OK`, `Content-Type: image/jpeg`, raw binary bytes. A missing or expired frame should return `404`. Access controls must be designed before exposing users' saved images.
-
-### 8.5 CLIP, pgvector, GPT Vision and streaming — PLANNED
+### 8.3 CLIP, pgvector, GPT Vision and streaming — PLANNED
 
 - **CLIP** will create embeddings representing image and text meaning.
 - **pgvector** will store/query vectors in PostgreSQL, supporting visual memory retrieval within the retention period.
 - **GPT Vision** will produce grounded answers using currently relevant or retrieved frames, respecting uncertainty.
 - Semantic search might be handled **inside** the questions endpoint; no separate public route has been committed to.
-- A streaming/signaling protocol, reconnect behavior, capture-timestamp rules, and any alternate transport require a separate agreed contract. **No streaming or WebRTC endpoint is currently implemented.** The available integration mechanism today is repeated JPEG upload over HTTP.
+- A streaming/signaling protocol, reconnect behavior, capture-timestamp rules, and any alternate transport require a separate agreed contract. **No streaming or WebRTC endpoint is currently implemented.** The available input mechanism today is repeated JPEG upload over HTTP; retrieval is supported via the two GET frame endpoints.
 
 ---
 
 ## 9. Retention, privacy, security, and limitations
 
-1. **30-minute visual-memory policy:** Saved frames become eligible for cleanup when `saved_at <= now - 30 minutes`. The cleanup task runs when FastAPI runs; actual deletion is not guaranteed at the exact 30-minute instant. It deletes selected expired JPEGs and matching PostgreSQL rows. The live 30-minute end-to-end cleanup check was still pending when this document was drafted.
+1. **30-minute visual-memory policy:** Saved frames become eligible for cleanup when `saved_at <= now - 30 minutes`. The cleanup task runs when FastAPI runs; actual deletion is not guaranteed at the exact 30-minute instant. It deletes selected expired JPEGs and matching PostgreSQL rows. A real 26-frame import was observed to disappear from PostgreSQL and the JPEG folder after the retention period. Retrieval endpoints also exclude expired rows even before cleanup.
 2. **No automatic session expiry:** Frame cleanup does not remove all session records. `active_sessions` is therefore not a live-user count.
 3. **No full delete-session guarantee yet:** The session deletion route is not a verified purge of all associated visual files and analysis.
 4. **No client authentication or image-access control yet:** Use only consenting test participants and a controlled development network. Never expose database credentials, model API keys, or other secrets in client code.
 5. **No face recognition** is part of the implemented backend. Do not infer identities from camera frames.
 6. **No live sharpness/duplicate rejection:** `frame_selector.py` and the local `video_import.py` utility exist, but the HTTP upload endpoint processes each accepted image without automatically skipping blurred/duplicate frames.
-7. **No original camera timestamp yet:** `captured_at` is presently populated at backend save time; real capture-time support requires a future coordinated API change.
+7. **No original camera timestamp yet:** `captured_at` is presently populated at backend save time; time filters currently operate on this value. Real capture-time support requires a future coordinated API change.
 8. **No Arabic OCR:** `ar` is accepted for session metadata, but EasyOCR currently loads only English/French.
 9. **No guaranteed object recognition correctness:** YOLO is limited by its pretrained classes and can mislabel items. An empty detection or OCR response is a legitimate result.
 10. **No browser CORS policy yet:** Coordinate backend configuration for cross-origin browser integration before treating a cross-origin dashboard as supported.
@@ -422,7 +466,7 @@ Proposed success: `200 OK`, `Content-Type: image/jpeg`, raw binary bytes. A miss
 
 ## 10. Coordination rules and acceptance criteria
 
-**Stable today:** The five implemented methods/paths and their current request/response field names as documented in Section 5. Client implementations should rely on these fields, not on future example fields.
+**Stable today:** The seven implemented methods/paths and their current request/response field names as documented in Section 5. Client implementations should rely on these fields, not on future example fields.
 
 **Before adding or changing an endpoint:** Agree on method, URL, request body/parts, types, response JSON, errors, authorization, timestamp meaning, and retention. Update this document and verify the working endpoint using FastAPI `/docs` and a real integration request.
 
@@ -434,11 +478,14 @@ Proposed success: `200 OK`, `Content-Type: image/jpeg`, raw binary bytes. A miss
 - Invalid session produces `404`; wrong image format produces `415`; oversize image produces `413`; missing required fields produce `422`.
 - `GET /status` returns a readable backend/database state.
 - The client handles timeout, network failure, non-JSON errors, empty detections/OCR, and session deletion without claiming that all visual files are immediately erased.
-- Later: verify 30-minute cleanup and future question/retrieval endpoints in separate integration tests when implemented.
+- Retrieval: `GET /frames` returns only unexpired frames from the requested session; time filters include the matching timestamp; `GET /frames/{id}/image` returns the original JPEG for the matching session, and `404` for wrong sessions, missing images, or expired frames.
+- Later: verify question-answering and streaming endpoints separately once implemented.
 
 ---
 
 ## 11. Version and change history
+
+**v1.3 — 15 November 2026:** Marked `GET /api/v1/frames` and `GET /api/v1/frames/{frame_id}/image` IMPLEMENTED. Documented exact query parameters, time filtering and timezone requirements, successful JSON/binary responses, session-specific JPEG access, 30-minute retrieval cutoff, `404` and validation behavior, five new automated tests (27 passing total), and successful real Swagger retrieval. Updated client integration sequence and retention verification.
 
 **v1.2 — 12 November 2026:** Made this an implementation-first, **client-technology-neutral** contract. Detailed the five real endpoints, exact multipart field names, JSON response types, error handling, session lifecycle, connectivity, browser CORS limitation, CPU processing, current PostgreSQL storage, real video-import versus live-frame-selection behavior, retention limitations, and planned AI/retrieval interfaces. Clarified that the backend does **not** guarantee full frame-file deletion when a session is deleted.
 

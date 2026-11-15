@@ -211,3 +211,96 @@ def delete_frame_record(frame_id):
             "DELETE FROM frames WHERE frame_id = %s",
             (frame_id,),
         )
+
+
+
+def get_frames_by_time(session_id, start_time=None, end_time=None, limit=100):
+    """
+    Retrieve recent frames belonging to one session.
+
+    Optional start_time and end_time filter by captured_at.
+    Only frames saved within the 30-minute retention window
+    are returned.
+    """
+    from datetime import datetime, timedelta, timezone
+
+    if not 1 <= limit <= 100:
+        raise ValueError("limit must be between 1 and 100")
+
+    if start_time is not None and start_time.tzinfo is None:
+        raise ValueError("start_time must include a timezone")
+
+    if end_time is not None and end_time.tzinfo is None:
+        raise ValueError("end_time must include a timezone")
+
+    if start_time is not None and end_time is not None:
+        if start_time > end_time:
+            raise ValueError("start_time cannot be after end_time")
+
+    cutoff = datetime.now(timezone.utc) - timedelta(minutes=30)
+
+    with get_postgres_connection() as connection:
+        cursor = connection.execute(
+            """
+            SELECT
+                frame_id,
+                session_id,
+                image_path,
+                captured_at,
+                saved_at,
+                ocr_text,
+                objects_json
+            FROM frames
+            WHERE session_id = %s
+              AND saved_at > %s
+              AND (%s::timestamptz IS NULL OR captured_at >= %s::timestamptz)
+              AND (%s::timestamptz IS NULL OR captured_at <= %s::timestamptz)
+            ORDER BY captured_at DESC, frame_id DESC
+            LIMIT %s
+            """,
+            (
+                session_id,
+                cutoff,
+                start_time,
+                start_time,
+                end_time,
+                end_time,
+                limit,
+            ),
+        )
+
+        return cursor.fetchall()
+
+
+
+def get_frame_by_id(frame_id, session_id):
+    """
+    Retrieve one unexpired frame belonging to a specific session.
+
+    Return None if the frame doesn't exist, belongs to
+    another session, or has expired.
+    """
+    from datetime import datetime, timedelta, timezone
+
+    cutoff = datetime.now(timezone.utc) - timedelta(minutes=30)
+
+    with get_postgres_connection() as connection:
+        cursor = connection.execute(
+            """
+            SELECT
+                frame_id,
+                session_id,
+                image_path,
+                captured_at,
+                saved_at,
+                ocr_text,
+                objects_json
+            FROM frames
+            WHERE frame_id = %s
+              AND session_id = %s
+              AND saved_at > %s
+            """,
+            (frame_id, session_id, cutoff),
+        )
+
+        return cursor.fetchone()

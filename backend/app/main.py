@@ -17,17 +17,19 @@ from fastapi import (
     File,
     Form,
     HTTPException,
+    Query,
     UploadFile,
 )
 from pydantic import BaseModel
 from ultralytics import YOLO
 
-# PostgreSQL session management
+# PostgreSQL session and frame management
 from backend.app.postgres_database import (
     save_session,
     get_session,
     delete_session_record,
     count_sessions,
+    get_frames_by_time,
 )
 
 # PostgreSQL AI processing
@@ -49,11 +51,19 @@ MAX_IMAGE_PIXELS = 20_000_000
 processing_lock = Lock()
 
 
+# Convert timestamps to consistent UTC strings
+def format_utc_timestamp(value):
+    return (
+        value.astimezone(timezone.utc)
+        .isoformat(timespec="microseconds")
+        .replace("+00:00", "Z")
+    )
+
+
 # Automatically delete expired PostgreSQL frames every 60 seconds
 async def periodic_frame_cleanup():
     while True:
         try:
-            # Run PostgreSQL cleanup outside the event loop
             deleted_count = await asyncio.to_thread(
                 cleanup_expired_frames
             )
@@ -69,15 +79,12 @@ async def periodic_frame_cleanup():
                 f"PostgreSQL cleanup error: {error}"
             )
 
-        # Check again after 60 seconds
         await asyncio.sleep(60)
 
 
 # Manage FastAPI startup and shutdown
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-
-    # Start automatic frame cleanup
     cleanup_task = asyncio.create_task(
         periodic_frame_cleanup()
     )
@@ -86,7 +93,6 @@ async def lifespan(app: FastAPI):
         yield
 
     finally:
-        # Stop cleanup when FastAPI shuts down
         cleanup_task.cancel()
 
         with suppress(asyncio.CancelledError):
@@ -119,14 +125,10 @@ class CreateSessionRequest(BaseModel):
 # Create a new PostgreSQL session
 @app.post("/api/v1/sessions", status_code=201)
 def create_session(request: CreateSessionRequest):
-
-    # Generate a unique session ID
     session_id = "session_" + uuid4().hex
 
-    # PostgreSQL supports timezone-aware datetime objects
     created_at = datetime.now(timezone.utc)
 
-    # Save session in PostgreSQL
     save_session(
         session_id=session_id,
         device_name=request.device_name,
@@ -134,7 +136,6 @@ def create_session(request: CreateSessionRequest):
         created_at=created_at,
     )
 
-    # Return a consistent ISO 8601 UTC timestamp
     created_at_text = created_at.isoformat(
         timespec="seconds"
     ).replace("+00:00", "Z")
@@ -152,8 +153,7 @@ def upload_frame(
     session_id: str = Form(...),
     image: UploadFile = File(...),
 ):
-
-    # Step 1: Verify that the session exists in PostgreSQL
+    # Step 1: Verify the session exists
     if get_session(session_id) is None:
         raise HTTPException(
             status_code=404,
@@ -170,7 +170,7 @@ def upload_frame(
             detail="Only JPEG images are supported",
         )
 
-    # Step 3: Read the image with a 10 MB limit
+    # Step 3: Read image with 10 MB limit
     image_bytes = image.file.read(MAX_IMAGE_BYTES + 1)
 
     if not image_bytes:
@@ -185,14 +185,13 @@ def upload_frame(
             detail="Image exceeds the 10 MB limit",
         )
 
-    # Check the JPEG file signature
     if not image_bytes.startswith(b"\xff\xd8\xff"):
         raise HTTPException(
             status_code=415,
             detail="Uploaded file is not a valid JPEG",
         )
 
-    # Step 4: Decode the uploaded JPEG using OpenCV
+    # Step 4: Decode JPEG using OpenCV
     image_array = np.frombuffer(
         image_bytes,
         dtype=np.uint8,
@@ -212,7 +211,6 @@ def upload_frame(
             detail="Could not decode JPEG image",
         )
 
-    # Check image resolution
     height, width = frame.shape[:2]
 
     if height * width > MAX_IMAGE_PIXELS:
@@ -221,25 +219,20 @@ def upload_frame(
             detail="Image resolution is too large",
         )
 
-    # Step 5: Load AI models only once and reuse them
-    # This endpoint is synchronous, so FastAPI runs it
-    # in its thread pool.
+    # Step 5: Load and reuse AI models
     with processing_lock:
 
         if not hasattr(app.state, "ai_models"):
 
             print("Loading YOLO11s and EasyOCR...")
 
-            # Load YOLO11s
             yolo_model = YOLO("yolo11s.pt")
 
-            # Load EasyOCR
             ocr_reader = easyocr.Reader(
                 ["en", "fr"],
                 gpu=False,
             )
 
-            # Save models for future requests
             app.state.ai_models = (
                 yolo_model,
                 ocr_reader,
@@ -247,10 +240,9 @@ def upload_frame(
 
             print("AI models loaded successfully.")
 
-        # Retrieve already loaded models
         yolo_model, ocr_reader = app.state.ai_models
 
-        # Step 6: Process image and save to PostgreSQL
+        # Step 6: Process and save frame
         result = process_frame(
             frame=frame,
             session_id=session_id,
@@ -258,12 +250,92 @@ def upload_frame(
             ocr_reader=ocr_reader,
         )
 
-    # Step 7: Return processing results to Android
     return {
         "frame_id": result["frame_id"],
         "session_id": session_id,
         "objects": result["objects"],
         "ocr_text": result["ocr_text"],
+    }
+
+
+# ============================================================
+# NEW ENDPOINT: Retrieve frames by session and time
+# ============================================================
+
+@app.get("/api/v1/frames")
+def retrieve_frames(
+    session_id: str = Query(...),
+    start_time: datetime | None = Query(default=None),
+    end_time: datetime | None = Query(default=None),
+    limit: int = Query(default=100, ge=1, le=100),
+):
+    """
+    Retrieve frames stored within the 30-minute retention window.
+
+    Optional timestamps must include timezone information,
+    such as 2026-11-15T18:00:00Z.
+    """
+
+    # Verify that the session exists
+    if get_session(session_id) is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Session not found",
+        )
+
+    # Require timezone-aware input timestamps
+    if start_time is not None:
+        if start_time.tzinfo is None or start_time.utcoffset() is None:
+            raise HTTPException(
+                status_code=422,
+                detail="start_time must include a timezone",
+            )
+
+    if end_time is not None:
+        if end_time.tzinfo is None or end_time.utcoffset() is None:
+            raise HTTPException(
+                status_code=422,
+                detail="end_time must include a timezone",
+            )
+
+    # Validate the requested time range
+    if (
+        start_time is not None
+        and end_time is not None
+        and start_time > end_time
+    ):
+        raise HTTPException(
+            status_code=422,
+            detail="start_time cannot be after end_time",
+        )
+
+    # Retrieve matching frames from PostgreSQL
+    frames = get_frames_by_time(
+        session_id=session_id,
+        start_time=start_time,
+        end_time=end_time,
+        limit=limit,
+    )
+
+    # Prepare JSON-safe response
+    items = []
+
+    for frame in frames:
+        items.append(
+            {
+                "frame_id": frame["frame_id"],
+                "timestamp": format_utc_timestamp(
+                    frame["captured_at"]
+                ),
+                "ocr_text": frame["ocr_text"] or "",
+                "objects": frame["objects_json"] or [],
+            }
+        )
+
+    return {
+        "session_id": session_id,
+        "retention_minutes": 30,
+        "items": items,
     }
 
 
@@ -290,7 +362,6 @@ def delete_session(session_id: str):
 def get_status():
 
     try:
-        # Count sessions stored in PostgreSQL
         active_sessions = count_sessions()
         database_status = "connected"
 
@@ -304,3 +375,81 @@ def get_status():
         "retention_minutes": 30,
         "active_sessions": active_sessions,
     }
+
+
+
+# Retrieve a saved JPEG frame
+@app.get("/api/v1/frames/{frame_id}/image")
+def get_frame_image(
+    frame_id: int,
+    session_id: str = Query(...),
+):
+    """
+    Return a saved JPEG only if:
+    - The frame belongs to the requested session.
+    - The frame has not expired.
+    - The JPEG exists in our frames directory.
+    """
+    import re
+
+    from fastapi.responses import FileResponse
+
+    from backend.app.postgres_database import get_frame_by_id
+    from backend.app.postgres_frame_storage import FRAMES_DIR
+
+    # Step 1: Find the frame in PostgreSQL
+    frame = get_frame_by_id(
+        frame_id=frame_id,
+        session_id=session_id,
+    )
+
+    if frame is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Frame not found or expired",
+        )
+
+    # Step 2: Validate the stored image path
+    # Our storage system generates frame_<32 hex digits>.jpg
+    relative_path = frame["image_path"]
+
+    if not isinstance(relative_path, str):
+        raise HTTPException(
+            status_code=404,
+            detail="Frame image not found",
+        )
+
+    match = re.fullmatch(
+        r"frames/(frame_[0-9a-f]{32}\.jpg)",
+        relative_path,
+    )
+
+    if match is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Frame image not found",
+        )
+
+    # Step 3: Resolve the JPEG inside our frames folder
+    frames_directory = FRAMES_DIR.resolve()
+    image_path = (frames_directory / match.group(1)).resolve()
+
+    if not image_path.is_relative_to(frames_directory):
+        raise HTTPException(
+            status_code=404,
+            detail="Frame image not found",
+        )
+
+    if not image_path.is_file():
+        raise HTTPException(
+            status_code=404,
+            detail="Frame image not found",
+        )
+
+    # Step 4: Return the real JPEG image
+    return FileResponse(
+        path=image_path,
+        media_type="image/jpeg",
+        filename=image_path.name,
+        content_disposition_type="inline",
+    )
