@@ -453,3 +453,87 @@ def get_frame_image(
         filename=image_path.name,
         content_disposition_type="inline",
     )
+
+
+# ============================================================
+# Semantic frame search using CLIP + PostgreSQL pgvector
+# ============================================================
+
+class SearchFramesRequest(BaseModel):
+    session_id: str
+    query: str
+    limit: int = 5
+
+
+@app.post("/api/v1/frames/search")
+def search_frames(request: SearchFramesRequest):
+    """
+    Search recent frames using a natural-language description.
+
+    CLIP converts the text into a 512-dimensional embedding.
+    PostgreSQL pgvector returns the most similar frames.
+    """
+
+    from backend.app.clip_embeddings import embed_text
+    from backend.app.postgres_database import (
+        search_frames_by_embedding,
+    )
+
+    # Validate the search description.
+    query_text = request.query.strip()
+
+    if not query_text or len(query_text) > 500:
+        raise HTTPException(
+            status_code=422,
+            detail="query must contain 1 to 500 characters",
+        )
+
+    if not 1 <= request.limit <= 20:
+        raise HTTPException(
+            status_code=422,
+            detail="limit must be between 1 and 20",
+        )
+
+    # Verify the session exists.
+    if get_session(request.session_id) is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Session not found",
+        )
+
+    # Generate a CLIP text embedding.
+    # Reuse the existing lock to protect shared AI models.
+    with processing_lock:
+        query_embedding = embed_text(query_text)
+
+    # Search PostgreSQL for matching, unexpired frames.
+    frames = search_frames_by_embedding(
+        session_id=request.session_id,
+        embedding=query_embedding,
+        limit=request.limit,
+    )
+
+    items = []
+
+    for frame in frames:
+        distance = float(frame["cosine_distance"])
+
+        items.append(
+            {
+                "frame_id": frame["frame_id"],
+                "timestamp": format_utc_timestamp(
+                    frame["captured_at"]
+                ),
+                "cosine_distance": round(distance, 4),
+                "cosine_similarity": round(1.0 - distance, 4),
+                "objects": frame["objects_json"] or [],
+                "ocr_text": frame["ocr_text"] or "",
+            }
+        )
+
+    return {
+        "session_id": request.session_id,
+        "query": query_text,
+        "retention_minutes": 30,
+        "items": items,
+    }

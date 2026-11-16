@@ -304,3 +304,89 @@ def get_frame_by_id(frame_id, session_id):
         )
 
         return cursor.fetchone()
+
+
+def update_frame_clip_embedding(frame_id, embedding):
+    """
+    Store a 512-dimensional CLIP embedding for an existing frame.
+
+    The embedding is saved using PostgreSQL's pgvector type.
+    """
+    import math
+
+    if len(embedding) != 512:
+        raise ValueError(
+            "CLIP embedding must contain exactly 512 values"
+        )
+
+    values = [float(value) for value in embedding]
+
+    if not all(math.isfinite(value) for value in values):
+        raise ValueError(
+            "CLIP embedding contains invalid numeric values"
+        )
+
+    # Convert Python's list of floats to pgvector's text format.
+    vector_value = "[" + ",".join(str(value) for value in values) + "]"
+
+    with get_postgres_connection() as connection:
+        cursor = connection.execute(
+            """
+            UPDATE frames
+            SET clip_embedding = %s::vector
+            WHERE frame_id = %s
+            """,
+            (vector_value, frame_id),
+        )
+
+        if cursor.rowcount == 0:
+            raise ValueError(f"Frame {frame_id} not found")
+
+
+
+def search_frames_by_embedding(session_id, embedding, limit=5):
+    """
+    Find the most visually relevant, unexpired frames
+    within one session using CLIP cosine distance.
+    """
+    import math
+    from datetime import datetime, timedelta, timezone
+
+    if not 1 <= limit <= 20:
+        raise ValueError("limit must be between 1 and 20")
+
+    if len(embedding) != 512:
+        raise ValueError("CLIP embedding must contain 512 values")
+
+    values = [float(value) for value in embedding]
+
+    if not all(math.isfinite(value) for value in values):
+        raise ValueError("Embedding contains invalid values")
+
+    vector_value = "[" + ",".join(str(value) for value in values) + "]"
+
+    cutoff = datetime.now(timezone.utc) - timedelta(minutes=30)
+
+    with get_postgres_connection() as connection:
+        cursor = connection.execute(
+            """
+            SELECT
+                frame_id,
+                session_id,
+                image_path,
+                captured_at,
+                saved_at,
+                ocr_text,
+                objects_json,
+                clip_embedding <=> %s::vector AS cosine_distance
+            FROM frames
+            WHERE session_id = %s
+              AND saved_at > %s
+              AND clip_embedding IS NOT NULL
+            ORDER BY cosine_distance ASC, frame_id DESC
+            LIMIT %s
+            """,
+            (vector_value, session_id, cutoff, limit),
+        )
+
+        return cursor.fetchall()

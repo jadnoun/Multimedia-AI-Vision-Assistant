@@ -1,11 +1,11 @@
-# API Contract v1.3 — Backend Integration Reference
+# API Contract v1.4 — Backend Integration Reference
 ## Multimedia Database – AI Vision Assistant
 
-**Updated:** 15 November 2026  
+**Updated:** 16 November 2026  
 **Backend owner:** Student 1  
 **Client application / interface owner:** Student 2  
-**Backend implementation:** Python FastAPI, PostgreSQL, OpenCV, YOLO11s, EasyOCR  
-**Status:** Development draft; updated using backend code and reported tests through 15 November 2026.
+**Backend implementation:** Python FastAPI, PostgreSQL 18 + pgvector, OpenCV, YOLO11s, EasyOCR, OpenCLIP ViT-B-32  
+**Status:** Development draft; updated using backend code and reported tests through 16 November 2026.
 
 > **Purpose:** This document describes what the backend currently provides, the exact HTTP requests and responses clients must use, and the backend features still being developed. It does **not** prescribe a mobile framework, web framework, user-interface design, or client-side implementation technology.
 >
@@ -19,16 +19,16 @@ The client application is responsible for its user-facing features, obtaining ca
 
 **Implemented in the Python backend:**
 
-- FastAPI HTTP application with health, status, session creation/deletion, JPEG uploads, time-filtered frame listing, and saved-JPEG retrieval endpoints.
+- FastAPI HTTP application with **eight implemented endpoints**: health, status, session creation/deletion, JPEG uploads, time-filtered frame listing, saved-JPEG retrieval, and natural-language semantic frame search.
 - PostgreSQL `sessions` and `frames` storage (SQLite is no longer used by the active backend).
 - OpenCV JPEG validation and decoding; YOLO11s object detection; EasyOCR text recognition.
-- Local JPEG storage under `backend/data/frames/` with PostgreSQL frame metadata, detected objects (`objects_json` JSONB), OCR text, and timestamps.
-- AI model reuse across uploads, with a processing lock to avoid concurrent access to shared models.
-- Periodic cleanup of frames older than 30 minutes, scheduled while the FastAPI server is running.
+- Local JPEG storage under `backend/data/frames/` with PostgreSQL frame metadata, detected objects (`objects_json` JSONB), OCR text, timestamps, and a nullable `clip_embedding vector(512)` field.
+- AI model reuse across uploads, with a processing lock to avoid concurrent access to shared models. CLIP uses a cached local OpenCLIP ViT-B-32 model (LAION pretrained weights) on CPU to generate normalized 512-dimensional image and text embeddings.
+- Periodic cleanup of frames older than 30 minutes, scheduled while the FastAPI server is running. CLIP embeddings are stored in the corresponding `frames` rows and removed when those rows are deleted.
 - A **separate local test-video utility** that samples video frames, measures sharpness, compares frames for duplicates, and processes selected frames through YOLO, OCR, and PostgreSQL. **Its frame-selection behavior is not yet active in the live upload endpoint.**
-- Automated backend tests and real-media testing. The latest reported run passed **27 tests** (including five frame-retrieval tests); a real 26-frame video import succeeded, and automatic frame/JPEG expiration was visually verified. Successful Swagger tests verified both retrieval endpoints. These results do not establish that an external client has been connected.
+- Automated backend tests and real-media testing. The latest reported run passed **27 tests** (including five frame-retrieval tests); a real 26-frame video import succeeded, and automatic frame/JPEG expiration was visually verified. Successful Swagger tests verified time-based/JPEG retrieval and the new semantic-search API. Manual live tests ranked relevant frames first for bottle/chair and several distinct human activities; **the new search endpoint is not yet covered by a dedicated automated test**. These results do not establish that an external client has been connected.
 
-**Planned, NOT implemented yet:** true camera capture timestamps; CLIP embeddings; PostgreSQL **pgvector** semantic search; GPT Vision grounded question answering; question history; live-streaming protocol; client authentication; dashboard analytics endpoints. **FAISS is not the current planned vector store.**
+**Planned, NOT implemented yet:** true camera capture timestamps; grounded **Gemini Flash** visual question answering (provider-swappable with GPT Vision if desired); question history; live-streaming protocol; client authentication; dashboard analytics endpoints. **CLIP embeddings and pgvector semantic search are now implemented**, not planned. FAISS is not used by the current backend.
 
 ---
 
@@ -78,12 +78,14 @@ The laptop firewall must permit connections on the trusted development network i
 | OCR languages actually loaded | English and French; **Arabic OCR is not implemented** |
 | Session ID | Generated string beginning with `session_`; always use the ID returned by the server |
 | Frame ID | Integer generated by PostgreSQL |
-| Visual memory retention | 30 minutes after database `saved_at`, with cleanup approximately every 60 seconds while FastAPI runs |
+| Visual memory retention | 30 minutes after database `saved_at`, with cleanup approximately every 60 seconds while FastAPI runs; stored embeddings share the frame-row lifetime |
+| CLIP embeddings | Normalized 512-dimensional image embeddings stored as nullable `clip_embedding vector(512)`; missing/failed CLIP processing leaves `NULL` |
+| Semantic retrieval | `POST /api/v1/frames/search` accepts a text description and returns ranked frame metadata, not a spoken answer |
 | Authentication | **Not implemented.** Session IDs identify data but do not authorize access |
 | Encryption | Development HTTP only; no HTTPS configuration in the current backend |
 | Client choice | Any client capable of sending HTTP requests according to these specifications |
 
-**Important processing behavior:** Frame listing and JPEG retrieval are now available, but they are not a streaming API. Each successful upload is analyzed and stored separately. The API does not currently enforce frame-rate limits, detect duplicates, accept batches, or accept a camera capture timestamp. Client requests should be paced to avoid overwhelming the laptop CPU. The first upload may take longer while YOLO and EasyOCR initialize.
+**Important processing behavior:** Frame listing and JPEG retrieval are now available, but they are not a streaming API. Each successful upload is analyzed and stored separately. The API does not currently enforce frame-rate limits, detect duplicates, accept batches, or accept a camera capture timestamp. Client requests should be paced to avoid overwhelming the laptop CPU. The first upload may take longer while YOLO and EasyOCR initialize and CLIP loads its locally cached model. CLIP inference runs on CPU in the reported development setup; CLIP failure is logged without failing an otherwise successful YOLO/OCR upload.
 
 ---
 
@@ -94,17 +96,17 @@ The laptop firewall must permit connections on the trusted development network i
 | `GET` | `/api/v1/health` | **IMPLEMENTED** | Service health |
 | `GET` | `/api/v1/status` | **IMPLEMENTED** | Backend/database status and stored-session count |
 | `POST` | `/api/v1/sessions` | **IMPLEMENTED** | Create session |
-| `POST` | `/api/v1/frames` | **IMPLEMENTED** | Upload JPEG; run YOLO/OCR; save and return results |
+| `POST` | `/api/v1/frames` | **IMPLEMENTED** | Upload JPEG; run YOLO/OCR, attempt CLIP embedding; save and return YOLO/OCR results |
+| `POST` | `/api/v1/frames/search` | **IMPLEMENTED** | Find recent session frames by CLIP text-to-image similarity |
 | `DELETE` | `/api/v1/sessions/{session_id}` | **IMPLEMENTED** | Delete session record |
 | `POST` | `/api/v1/questions` | **PLANNED** | Ask a grounded visual question |
 | `GET` | `/api/v1/questions?session_id=...` | **PLANNED** | Retrieve question history |
 | `GET` | `/api/v1/frames?session_id=...` | **IMPLEMENTED** | List retained frames, optionally filtered by capture time |
 | `GET` | `/api/v1/frames/{frame_id}/image?session_id=...` | **IMPLEMENTED** | Return retained JPEG bytes for the supplied session |
 | Streaming / signaling routes | Not defined | **PLANNED** | Future live transport, if required |
-| Semantic retrieval API | Not defined | **PLANNED** | CLIP/pgvector search; may be internal to questions endpoint |
 | Analytics / dashboard API | Not defined | **PLANNED** | Future measurements if agreed |
 
-**Both `POST /api/v1/frames` and `GET /api/v1/frames` are implemented**, but use different request formats: multipart form data for upload, query parameters for retrieval.
+**`POST /api/v1/frames`**, **`GET /api/v1/frames`**, and **`POST /api/v1/frames/search`** are different operations: multipart JPEG upload, query-parameter frame listing, and JSON semantic search respectively.
 
 ---
 
@@ -173,7 +175,7 @@ This confirms FastAPI is reachable; it does **not** independently verify model l
 - The response can still have **HTTP 200** when `database` is `"disconnected"`; inspect the JSON value.
 - No detailed processing metrics, camera connection status, or question history is returned by this route.
 
-### 5.4 Upload, analyze, and store one JPEG frame — primary working image endpoint
+### 5.4 Upload, analyze, and store one JPEG frame — primary working image endpoint (YOLO, OCR, CLIP)
 
 **Request:** `POST /api/v1/frames`  
 **Content type:** `multipart/form-data` (let the HTTP library generate the boundary).
@@ -218,10 +220,11 @@ No project-specific YOLO confidence override has been confirmed; the model may u
 **Backend storage:**
 
 - Stores a JPEG in `backend/data/frames/` under a generated name.
-- Creates a PostgreSQL `frames` row containing `frame_id`, `session_id`, `image_path`, `captured_at`, `saved_at`, `objects_json` (JSONB), and `ocr_text`.
+- Creates a PostgreSQL `frames` row containing `frame_id`, `session_id`, `image_path`, `captured_at`, `saved_at`, `objects_json` (JSONB), `ocr_text`, and **`clip_embedding vector(512)`** (nullable).
 - The current `captured_at` and `saved_at` both represent **backend storage time**, not the original camera time; time-filtered retrieval is implemented, but original camera capture timestamps are still planned.
 - Does **not** return image bytes or an `image_url` from the upload response. Separate `GET` routes now provide frame metadata and JPEG bytes.
-- Runs the AI model processing in a shared lock. Processing can be slower on CPU; allow for network/processing timeouts without assuming a fixed number of seconds.
+- Runs the AI model processing in a shared lock. After YOLO/OCR are saved, it **attempts** to generate a normalized OpenCLIP image embedding from the saved JPEG and persist it in PostgreSQL. If CLIP fails, the upload can still return `201` with YOLO/OCR data and a `NULL` embedding; the upload response does not report CLIP success/failure.
+- Processing can be slower on CPU; allow for network/processing timeouts without assuming a fixed number of seconds.
 
 **Upload error guide:**
 
@@ -332,7 +335,74 @@ GET /api/v1/frames/38/image?session_id=session_90997066dbcc4e129e452c9f729480eb
 
 **Access-control limitation:** Requiring a matching `session_id` is basic data isolation, **not authentication**. A user knowing another session ID could potentially access its frames. Restrict use to a trusted development network until authentication/authorization is implemented.
 
-**Important for client developers:** The frame-listing response does not embed JPEG bytes. Make a separate HTTP GET for each displayed image, include the `session_id` query parameter, and expect the image to become unavailable after retention expiry.
+**Important for client developers:** The frame-listing response does not embed JPEG bytes. Make a separate HTTP GET if the client needs the image (e.g. web dashboard/debugging), include the `session_id` query parameter, and expect the image to become unavailable after retention expiry. **A voice-first Android app does not need to display this image to its visually impaired user.** The future questions endpoint will retrieve evidence images internally.
+
+### 5.8 Search retained frames with CLIP semantic similarity
+
+**Request:** `POST /api/v1/frames/search` with `Content-Type: application/json`.
+
+This is a **working retrieval endpoint**. It takes a text *description* rather than an uploaded photo, converts the description to a 512-dimensional OpenCLIP embedding, and uses PostgreSQL pgvector cosine distance to rank retained image embeddings **within the specified session**.
+
+**Request body:**
+
+```json
+{
+  "session_id": "session_7c76f6a3e69348d6b174b13912e388cf",
+  "query": "a water bottle",
+  "limit": 5
+}
+```
+
+| JSON field | Type | Required | Validation |
+|---|---|---|---|
+| `session_id` | String | Yes | Must identify an existing session |
+| `query` | String | Yes | Trimmed; must contain **1–500 characters** after trimming |
+| `limit` | Integer | No | Default `5`, allowed range **1–20** |
+
+**Success:** `200 OK`, `application/json`. Example values below follow a successful manual Swagger test; IDs/session and timestamps are examples and must not be hardcoded by clients.
+
+```json
+{
+  "session_id": "session_7c76f6a3e69348d6b174b13912e388cf",
+  "query": "a water bottle",
+  "retention_minutes": 30,
+  "items": [
+    {
+      "frame_id": 40,
+      "timestamp": "2026-11-16T07:17:02.134173Z",
+      "cosine_distance": 0.6845,
+      "cosine_similarity": 0.3155,
+      "objects": [
+        {"name": "bottle", "confidence": 0.932},
+        {"name": "dining table", "confidence": 0.553}
+      ],
+      "ocr_text": "8 PURIFIED ADDED FOR TASTE"
+    }
+  ]
+}
+```
+
+**Result semantics:**
+
+- `items` is a ranked array: **lowest cosine distance first** (equivalently, highest cosine similarity first), with `frame_id DESC` for ties. This is *semantic relevance ranking*, **not face recognition** or a guarantee that the scene description is correct.
+- `cosine_similarity = 1 - cosine_distance`; both fields are rounded to four decimal places. **Neither is a calibrated probability, detection confidence, or an answer about the scene.** Do not speak a score as though it were certainty.
+- `timestamp` is formatted UTC `captured_at`, currently assigned by the backend when saving the frame.
+- `objects` and `ocr_text` are the persisted YOLO and OCR outputs; they may be empty or imperfect.
+- Results include **only the requested session's frames** with `saved_at` inside the last **30 minutes** and **non-null** `clip_embedding`. A successfully uploaded frame can be absent if its CLIP embedding failed or it expired.
+- `200` and `"items": []` means no eligible matches. Current implementation returns top-N ranked frames **without a minimum similarity threshold**; a returned frame is not guaranteed to answer the question.
+- Images are **not** embedded in this JSON response. The optional binary JPEG retrieval endpoint is documented in Section 5.7.
+
+**Errors:** `404` with `{"detail":"Session not found"}` for an unknown session. `422` with a `detail` string for blank/overlong `query` or `limit` outside 1–20; Pydantic may return a `detail` array for malformed or missing fields. Unexpected model/database errors may result in `500`.
+
+**Example request:**
+
+```bash
+curl -X POST "http://<BACKEND-HOST>:8000/api/v1/frames/search" \
+  -H "Content-Type: application/json" \
+  -d '{"session_id":"<REAL_SESSION_ID>","query":"a water bottle","limit":5}'
+```
+
+**Role in the planned voice experience:** Android can call this route for an explicit *Find* feature, but **does not need to call it before each spoken question**. The future `POST /api/v1/questions` route is intended to perform semantic retrieval and image interpretation internally, then return a text answer for Android Text-to-Speech. The search route **does not yet provide a natural-language answer or audio**.
 
 ---
 
@@ -375,11 +445,12 @@ An unexpected `500` may return non-JSON plain text. A client must be prepared fo
 4. Obtain a JPEG image and send its bytes to `POST /api/v1/frames` as multipart parts named **`session_id`** and **`image`**.
 5. Read `frame_id`, `objects`, and `ocr_text` from the `201` response and display or otherwise use them in the interface.
 6. To list recent frames, call `GET /api/v1/frames` with `session_id` and optional time filters (Section 5.6).
-7. To view one retained JPEG, call `GET /api/v1/frames/{frame_id}/image` with the same `session_id` (Section 5.7).
-8. Repeat image uploads if needed, while controlling request frequency; no live-streaming endpoint currently exists.
-9. If ending the session, call `DELETE /api/v1/sessions/{session_id}`, observing the deletion caveat above.
+7. To perform a standalone text-to-frame search, call `POST /api/v1/frames/search` with JSON `session_id`, `query`, and optional `limit` (Section 5.8); inspect ranked results and their timestamps.
+8. If a user-facing or dashboard feature needs the actual JPEG, call `GET /api/v1/frames/{frame_id}/image` with the same `session_id` (Section 5.7). Image display is **optional**, not required for the voice-first use case.
+9. Repeat selected JPEG uploads while controlling request frequency; no live-streaming endpoint currently exists.
+10. If ending the session, call `DELETE /api/v1/sessions/{session_id}`, observing the deletion caveat above.
 
-**Important:** The client can implement and validate this entire flow now, regardless of which client-side framework is chosen. Client-side speech features, display design, camera controls, and web layout are outside the API contract; the backend currently returns text/JSON and **does not generate speech/audio**.
+**Important:** The client can implement and validate this retrieval flow now, regardless of its framework. A voice-first Android client would use camera capture → repeated frame uploads, then (once implemented) speech-to-text → `POST /api/v1/questions` → Android text-to-speech. **Question answering is NOT implemented yet.** Speech recognition, speech synthesis, display design, camera controls, and web layout are client responsibilities; the backend currently returns text/JSON and **does not generate speech/audio**.
 
 ---
 
@@ -438,13 +509,12 @@ Proposed response:
 }
 ```
 
-### 8.3 CLIP, pgvector, GPT Vision and streaming — PLANNED
+### 8.3 Gemini Flash visual answers and streaming — PLANNED
 
-- **CLIP** will create embeddings representing image and text meaning.
-- **pgvector** will store/query vectors in PostgreSQL, supporting visual memory retrieval within the retention period.
-- **GPT Vision** will produce grounded answers using currently relevant or retrieved frames, respecting uncertainty.
-- Semantic search might be handled **inside** the questions endpoint; no separate public route has been committed to.
-- A streaming/signaling protocol, reconnect behavior, capture-timestamp rules, and any alternate transport require a separate agreed contract. **No streaming or WebRTC endpoint is currently implemented.** The available input mechanism today is repeated JPEG upload over HTTP; retrieval is supported via the two GET frame endpoints.
+- **Already implemented:** OpenCLIP embeds accepted JPEG frames (best effort) and text descriptions; PostgreSQL pgvector stores/queries 512-dimensional vectors, and the public `POST /api/v1/frames/search` route returns ranked matches as described in Section 5.8.
+- **Planned:** A backend-managed `POST /api/v1/questions` flow will retrieve relevant, session-scoped frames, validate that evidence is still available, and ask **Gemini Flash** to produce a grounded natural-language answer. Gemini is the intended first provider; a provider-independent design could allow GPT Vision later. The provider call, API key management, prompt/evidence rules, and response are **not implemented yet**.
+- **Planned client behavior:** Android may convert spoken questions to text and read returned answers aloud via its own speech-to-text/text-to-speech components. The server does not currently accept audio or return synthesized speech.
+- **Planned streaming/capture changes:** A streaming/signaling protocol, reconnect behavior, original capture-timestamp rules, and any alternate transport require a separate agreed contract. **No streaming or WebRTC endpoint is currently implemented.** Input remains repeated JPEG upload over HTTP.
 
 ---
 
@@ -460,13 +530,13 @@ Proposed response:
 8. **No Arabic OCR:** `ar` is accepted for session metadata, but EasyOCR currently loads only English/French.
 9. **No guaranteed object recognition correctness:** YOLO is limited by its pretrained classes and can mislabel items. An empty detection or OCR response is a legitimate result.
 10. **No browser CORS policy yet:** Coordinate backend configuration for cross-origin browser integration before treating a cross-origin dashboard as supported.
-11. **Future question, embedding, image-access, and analytics retention:** Must be specified before enabling those features, so expired visual data is not retained elsewhere.
+11. **Embeddings and retention:** The current `clip_embedding` is a column on the frame row, so deleting that row removes its stored vector. Semantic retrieval also excludes expired rows before physical cleanup. Future question history, external vision-provider processing, image-access logs, and analytics retention require separate explicit rules; do not assume external providers delete data on the backend retention schedule.
 
 ---
 
 ## 10. Coordination rules and acceptance criteria
 
-**Stable today:** The seven implemented methods/paths and their current request/response field names as documented in Section 5. Client implementations should rely on these fields, not on future example fields.
+**Stable today:** The **eight** implemented methods/paths and their current request/response field names as documented in Section 5. Client implementations should rely on these fields, not on future example fields.
 
 **Before adding or changing an endpoint:** Agree on method, URL, request body/parts, types, response JSON, errors, authorization, timestamp meaning, and retention. Update this document and verify the working endpoint using FastAPI `/docs` and a real integration request.
 
@@ -479,11 +549,14 @@ Proposed response:
 - `GET /status` returns a readable backend/database state.
 - The client handles timeout, network failure, non-JSON errors, empty detections/OCR, and session deletion without claiming that all visual files are immediately erased.
 - Retrieval: `GET /frames` returns only unexpired frames from the requested session; time filters include the matching timestamp; `GET /frames/{id}/image` returns the original JPEG for the matching session, and `404` for wrong sessions, missing images, or expired frames.
-- Later: verify question-answering and streaming endpoints separately once implemented.
+- Semantic search: `POST /frames/search` returns ranked eligible frames in the requested session, validates `query` and `limit`, returns empty results appropriately, and does not expose missing/expired embeddings. **Manual Swagger ranking tests have passed; targeted automated tests remain to be added.**
+- Later: verify grounded question-answering, voice-client integration, and streaming separately once implemented.
 
 ---
 
 ## 11. Version and change history
+
+**v1.4 — 16 November 2026:** Documented the **eighth implemented endpoint**, `POST /api/v1/frames/search`, including exact JSON fields, validation, `200` response schema, ranked cosine metrics, 30-minute/session filtering, and error behavior. Updated uploads to reflect best-effort OpenCLIP ViT-B-32 embedding into PostgreSQL pgvector `vector(512)`. Recorded successful real chair/bottle and people/activity semantic-ranking demonstrations and **27 existing passing tests** (no new dedicated search tests yet). Clarified the voice-first Android flow, optional image retrieval, and the planned (not yet callable) **Gemini Flash** questions endpoint.
 
 **v1.3 — 15 November 2026:** Marked `GET /api/v1/frames` and `GET /api/v1/frames/{frame_id}/image` IMPLEMENTED. Documented exact query parameters, time filtering and timezone requirements, successful JSON/binary responses, session-specific JPEG access, 30-minute retrieval cutoff, `404` and validation behavior, five new automated tests (27 passing total), and successful real Swagger retrieval. Updated client integration sequence and retention verification.
 
