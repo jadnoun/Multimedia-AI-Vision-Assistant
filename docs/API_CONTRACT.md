@@ -1,11 +1,11 @@
-# API Contract v1.4 — Backend Integration Reference
+# API Contract v1.5 — Backend Integration Reference
 ## Multimedia Database – AI Vision Assistant
 
-**Updated:** 16 November 2026  
+**Updated:** 17 November 2026  
 **Backend owner:** Student 1  
 **Client application / interface owner:** Student 2  
 **Backend implementation:** Python FastAPI, PostgreSQL 18 + pgvector, OpenCV, YOLO11s, EasyOCR, OpenCLIP ViT-B-32  
-**Status:** Development draft; updated using backend code and reported tests through 16 November 2026.
+**Status:** Development integration draft; preserves v1.4 verified endpoint specifications and adds the implemented question endpoint using reported code behavior/tests. Validate against live `/openapi.json` before shipping.
 
 > **Purpose:** This document describes what the backend currently provides, the exact HTTP requests and responses clients must use, and the backend features still being developed. It does **not** prescribe a mobile framework, web framework, user-interface design, or client-side implementation technology.
 >
@@ -19,16 +19,16 @@ The client application is responsible for its user-facing features, obtaining ca
 
 **Implemented in the Python backend:**
 
-- FastAPI HTTP application with **eight implemented endpoints**: health, status, session creation/deletion, JPEG uploads, time-filtered frame listing, saved-JPEG retrieval, and natural-language semantic frame search.
+- FastAPI HTTP application with **nine implemented endpoints**: health, status, session creation/deletion, JPEG uploads, time-filtered frame listing, saved-JPEG retrieval, natural-language semantic frame search, and grounded Gemini Vision question answering.
 - PostgreSQL `sessions` and `frames` storage (SQLite is no longer used by the active backend).
 - OpenCV JPEG validation and decoding; YOLO11s object detection; EasyOCR text recognition.
 - Local JPEG storage under `backend/data/frames/` with PostgreSQL frame metadata, detected objects (`objects_json` JSONB), OCR text, timestamps, and a nullable `clip_embedding vector(512)` field.
 - AI model reuse across uploads, with a processing lock to avoid concurrent access to shared models. CLIP uses a cached local OpenCLIP ViT-B-32 model (LAION pretrained weights) on CPU to generate normalized 512-dimensional image and text embeddings.
 - Periodic cleanup of frames older than 30 minutes, scheduled while the FastAPI server is running. CLIP embeddings are stored in the corresponding `frames` rows and removed when those rows are deleted.
 - A **separate local test-video utility** that samples video frames, measures sharpness, compares frames for duplicates, and processes selected frames through YOLO, OCR, and PostgreSQL. **Its frame-selection behavior is not yet active in the live upload endpoint.**
-- Automated backend tests and real-media testing. The latest reported run passed **27 tests** (including five frame-retrieval tests); a real 26-frame video import succeeded, and automatic frame/JPEG expiration was visually verified. Successful Swagger tests verified time-based/JPEG retrieval and the new semantic-search API. Manual live tests ranked relevant frames first for bottle/chair and several distinct human activities; **the new search endpoint is not yet covered by a dedicated automated test**. These results do not establish that an external client has been connected.
+- Automated backend tests and real-media testing. The latest reported backend test run passed **33 tests** (including six mocked question-endpoint tests); a real 26-frame video import succeeded, and automatic frame/JPEG expiration was visually verified. Successful Swagger/manual tests covered semantic search, image retrieval, English/French visual questions, and uncertainty. **These results do not establish that Flutter, WebRTC, or an external phone client has been connected.**
 
-**Planned, NOT implemented yet:** true camera capture timestamps; grounded **Gemini Flash** visual question answering (provider-swappable with GPT Vision if desired); question history; live-streaming protocol; client authentication; dashboard analytics endpoints. **CLIP embeddings and pgvector semantic search are now implemented**, not planned. FAISS is not used by the current backend.
+**Already implemented:** grounded Gemini visual question answering using `gemini-3.5-flash-lite`, as well as CLIP embeddings and pgvector semantic search. **Planned, NOT implemented yet:** true Android camera capture timestamps; current-scene versus historical question routing; question history; WebRTC signaling/receiving; live video dashboard; client authentication; dashboard analytics endpoints. FAISS is not used by the current backend.
 
 ---
 
@@ -81,6 +81,9 @@ The laptop firewall must permit connections on the trusted development network i
 | Visual memory retention | 30 minutes after database `saved_at`, with cleanup approximately every 60 seconds while FastAPI runs; stored embeddings share the frame-row lifetime |
 | CLIP embeddings | Normalized 512-dimensional image embeddings stored as nullable `clip_embedding vector(512)`; missing/failed CLIP processing leaves `NULL` |
 | Semantic retrieval | `POST /api/v1/frames/search` accepts a text description and returns ranked frame metadata, not a spoken answer |
+| Visual questions | `POST /api/v1/questions` retrieves an eligible JPEG and asks Gemini Vision to produce a short text answer; no audio bytes returned |
+| Mobile framework | Flutter/Dart planned for Motorola Moto G 5G (2023), model XT2313-6; not yet integrated |
+| WebRTC transport | **Planned only**; `POST /api/v1/frames` remains multipart JPEG upload, not a video/stream endpoint |
 | Authentication | **Not implemented.** Session IDs identify data but do not authorize access |
 | Encryption | Development HTTP only; no HTTPS configuration in the current backend |
 | Client choice | Any client capable of sending HTTP requests according to these specifications |
@@ -99,11 +102,11 @@ The laptop firewall must permit connections on the trusted development network i
 | `POST` | `/api/v1/frames` | **IMPLEMENTED** | Upload JPEG; run YOLO/OCR, attempt CLIP embedding; save and return YOLO/OCR results |
 | `POST` | `/api/v1/frames/search` | **IMPLEMENTED** | Find recent session frames by CLIP text-to-image similarity |
 | `DELETE` | `/api/v1/sessions/{session_id}` | **IMPLEMENTED** | Delete session record |
-| `POST` | `/api/v1/questions` | **PLANNED** | Ask a grounded visual question |
+| `POST` | `/api/v1/questions` | **IMPLEMENTED** | Ask Gemini a grounded question about one selected, retained JPEG |
 | `GET` | `/api/v1/questions?session_id=...` | **PLANNED** | Retrieve question history |
 | `GET` | `/api/v1/frames?session_id=...` | **IMPLEMENTED** | List retained frames, optionally filtered by capture time |
 | `GET` | `/api/v1/frames/{frame_id}/image?session_id=...` | **IMPLEMENTED** | Return retained JPEG bytes for the supplied session |
-| Streaming / signaling routes | Not defined | **PLANNED** | Future live transport, if required |
+| Streaming / signaling routes | Not defined | **PLANNED** | Flutter/WebRTC live camera transport and Python receiver |
 | Analytics / dashboard API | Not defined | **PLANNED** | Future measurements if agreed |
 
 **`POST /api/v1/frames`**, **`GET /api/v1/frames`**, and **`POST /api/v1/frames/search`** are different operations: multipart JPEG upload, query-parameter frame listing, and JSON semantic search respectively.
@@ -335,7 +338,7 @@ GET /api/v1/frames/38/image?session_id=session_90997066dbcc4e129e452c9f729480eb
 
 **Access-control limitation:** Requiring a matching `session_id` is basic data isolation, **not authentication**. A user knowing another session ID could potentially access its frames. Restrict use to a trusted development network until authentication/authorization is implemented.
 
-**Important for client developers:** The frame-listing response does not embed JPEG bytes. Make a separate HTTP GET if the client needs the image (e.g. web dashboard/debugging), include the `session_id` query parameter, and expect the image to become unavailable after retention expiry. **A voice-first Android app does not need to display this image to its visually impaired user.** The future questions endpoint will retrieve evidence images internally.
+**Important for client developers:** The frame-listing response does not embed JPEG bytes. Make a separate HTTP GET if the client needs the image (e.g. web dashboard/debugging), include the `session_id` query parameter, and expect the image to become unavailable after retention expiry. **A voice-first Android app does not need to display this image to its visually impaired user.** The implemented questions endpoint retrieves evidence images internally.
 
 ### 5.8 Search retained frames with CLIP semantic similarity
 
@@ -402,7 +405,91 @@ curl -X POST "http://<BACKEND-HOST>:8000/api/v1/frames/search" \
   -d '{"session_id":"<REAL_SESSION_ID>","query":"a water bottle","limit":5}'
 ```
 
-**Role in the planned voice experience:** Android can call this route for an explicit *Find* feature, but **does not need to call it before each spoken question**. The future `POST /api/v1/questions` route is intended to perform semantic retrieval and image interpretation internally, then return a text answer for Android Text-to-Speech. The search route **does not yet provide a natural-language answer or audio**.
+**Role in the planned voice experience:** Android can call this route for an explicit *Find* feature, but **does not need to call it before each spoken question**. The **implemented** `POST /api/v1/questions` route performs semantic retrieval and image interpretation internally, then returns a text answer for the client to speak using text-to-speech. The search route itself does not provide a natural-language answer or audio.
+
+
+### 5.9 Ask a grounded visual question with Gemini Vision
+
+**Request:** `POST /api/v1/questions` with `Content-Type: application/json`. **IMPLEMENTED.** This route generates a short text answer; Android/Flutter is responsible for speech recognition and speech synthesis.
+
+**Request body:**
+
+```json
+{
+  "session_id": "session_7c76f6a3e69348d6b174b13912e388cf",
+  "question": "Is the door open or closed?",
+  "language": "en"
+}
+```
+
+| JSON field | Type | Required | Current validation / use |
+|---|---|---|---|
+| `session_id` | String | Yes | Must identify an existing session; session-scoped retrieval |
+| `question` | String | Yes | Trimmed nonempty text, **1–500 characters** |
+| `language` | String | No | Defaults to `en`; allowed values `en`, `fr`, `ar` |
+
+**Successful result:** `200 OK`, `application/json`:
+
+```json
+{
+  "answer": "The door is open.",
+  "language": "en",
+  "uncertain": false,
+  "frame_ids": [49],
+  "created_at": "2026-11-16T10:22:23Z"
+}
+```
+
+This example corresponds to a prior manual door-image test. **Never hardcode example frame IDs, timestamps, answers or session IDs.** A second manual test sent `"language": "fr"` with a French door question and received `"answer": "La porte est ouverte."` with `frame_ids: [49]`. These are isolated successful demonstrations, not comprehensive multilingual accuracy guarantees.
+
+| Response field | Type | Meaning / handling |
+|---|---|---|
+| `answer` | String | Short answer; Flutter displays and speaks this text |
+| `language` | String | Requested response language |
+| `uncertain` | Boolean | Backend's parsed Gemini `KNOWN`/`UNKNOWN` status; **not a calibrated correctness probability** |
+| `frame_ids` | Array of integers | ID of the **one** image actually sent to Gemini when available; empty when no image was available |
+| `created_at` | UTC ISO 8601 string | Time the backend created this answer |
+
+**Current implementation detail (important for integrations):**
+
+1. The backend reuses its existing `search_frames` CLIP/pgvector logic on the **original question text** and asks for the top **three** eligible session frames.
+2. It checks those ranked candidates in order and uses the **first retrievable JPEG**, along with that same frame's saved YOLO object detections and OCR text. Missing image files may cause fallback to the next candidate.
+3. It sends **one original JPEG** plus the user question and stored YOLO/OCR context to Google's Gemini **`gemini-3.5-flash-lite`** from the backend. Gemini is instructed to prioritize visible image evidence, treat OCR as untrusted text content, avoid unsupported claims, and answer briefly in the requested language.
+4. The backend parses model-generated `STATUS: KNOWN`/`STATUS: UNKNOWN` and `ANSWER:` lines, returns the text answer, and includes the selected `frame_id`. The uncertainty value reflects model self-reporting, not rigorous safety validation.
+5. **No camera-freshness or temporal-intent routing is applied today.** CLIP similarity can select an older image even when the user asks "What is in front of me?". Do not treat the response as a guaranteed description of the current camera view.
+6. The current route does **not** accept video, audio, a requested frame ID, a capture timestamp, a time window, or arbitrary image bytes. Do not invent these fields.
+
+**No recent eligible JPEG:** Returns **`200 OK`** with a localized message, `"uncertain": true`, and `"frame_ids": []`; it does **not** call Gemini. Example English shape:
+
+```json
+{
+  "answer": "I don't have a recent camera image to check.",
+  "language": "en",
+  "uncertain": true,
+  "frame_ids": [],
+  "created_at": "2026-11-16T10:40:00Z"
+}
+```
+
+**Error handling:**
+
+| HTTP status | Current behavior |
+|---|---|
+| `200` | An answer or localized no-image fallback; always inspect `uncertain` and `frame_ids` |
+| `404` | Unknown/deleted session, via session validation in retrieval |
+| `422` | Missing/invalid fields, blank or overlong question, unsupported language; Pydantic validation may use `detail` array |
+| `503` | Gemini network request failed, timed out, or provider returned a runtime error; API detail: `Gemini Vision is temporarily unavailable` |
+| `500` | Other unexpected backend failures |
+
+**Important evidence limitation:** Even when the model answers confidently, visual answers can be wrong or outdated. A door described as open is **not** proof that the doorway or route is safe. The backend sends text answers only; audio is the responsibility of the mobile application.
+
+**Illustrative integration request:**
+
+```bash
+curl -X POST "http://<BACKEND-HOST>:8000/api/v1/questions" \
+  -H "Content-Type: application/json" \
+  -d '{"session_id":"<REAL_SESSION_ID>","question":"Is the door open or closed?","language":"en"}'
+```
 
 ---
 
@@ -433,88 +520,73 @@ Pydantic/FastAPI input validation failures use `422` and a JSON `detail` **array
 }
 ```
 
-An unexpected `500` may return non-JSON plain text. A client must be prepared for JSON error strings, JSON validation arrays, non-JSON errors, connectivity failure, and network timeouts. **Do not parse every failure as a fixed `message` property.** Status codes, not the literal error wording, are the stable first signal.
+The questions endpoint may also return `503` if the Gemini provider is unavailable. An unexpected `500` may return non-JSON plain text. A client must be prepared for JSON error strings, JSON validation arrays, non-JSON errors, connectivity failure, and network timeouts. **Do not parse every failure as a fixed `message` property.** Status codes, not the literal error wording, are the stable first signal.
 
 ---
 
 ## 7. End-to-end integration sequence available today
 
-1. Send `GET /api/v1/health` to verify that the backend is reachable.
-2. Optionally send `GET /api/v1/status` to confirm `database` is `"connected"`.
-3. Send `POST /api/v1/sessions` and store the returned `session_id`.
-4. Obtain a JPEG image and send its bytes to `POST /api/v1/frames` as multipart parts named **`session_id`** and **`image`**.
-5. Read `frame_id`, `objects`, and `ocr_text` from the `201` response and display or otherwise use them in the interface.
-6. To list recent frames, call `GET /api/v1/frames` with `session_id` and optional time filters (Section 5.6).
-7. To perform a standalone text-to-frame search, call `POST /api/v1/frames/search` with JSON `session_id`, `query`, and optional `limit` (Section 5.8); inspect ranked results and their timestamps.
-8. If a user-facing or dashboard feature needs the actual JPEG, call `GET /api/v1/frames/{frame_id}/image` with the same `session_id` (Section 5.7). Image display is **optional**, not required for the voice-first use case.
-9. Repeat selected JPEG uploads while controlling request frequency; no live-streaming endpoint currently exists.
-10. If ending the session, call `DELETE /api/v1/sessions/{session_id}`, observing the deletion caveat above.
+1. Send `GET /api/v1/health` to confirm backend reachability; optionally use `GET /api/v1/status` to inspect database status.
+2. Send `POST /api/v1/sessions` with a valid `language` and optional `device_name`; persist the returned **real** `session_id` during the session.
+3. Obtain a JPEG and upload it to `POST /api/v1/frames` as `multipart/form-data`, with exact parts **`session_id`** and **`image`**. Read `frame_id`, `objects` and `ocr_text` from HTTP `201`.
+4. Optional diagnostics: list recent frames with `GET /api/v1/frames`, inspect saved JPEGs through `GET /api/v1/frames/{id}/image`, or perform standalone semantic matching with `POST /api/v1/frames/search`.
+5. Obtain question text (typed input or Flutter speech recognition). Send `POST /api/v1/questions` JSON with `session_id`, `question` and language `en`, `fr` or `ar`.
+6. On HTTP `200`, display `answer`, inspect `uncertain`/`frame_ids`, and use Flutter text-to-speech to speak the response. If `frame_ids` is empty, explain that the system needs a recent camera image. Handle `404`, `422`, `503`, network failure, and timeout.
+7. Repeat JPEG uploads at a paced rate only while authorized and while the app is active. **There is no working WebRTC stream receiver/signaling route yet.** If the project switches to video streaming, coordinate with Student 1 on extraction of frames into the same backend processing/storage pipeline.
+8. When ending a session, call `DELETE /api/v1/sessions/{session_id}` as appropriate, observing the existing caveat that the route is not a verified complete media purge.
 
-**Important:** The client can implement and validate this retrieval flow now, regardless of its framework. A voice-first Android client would use camera capture → repeated frame uploads, then (once implemented) speech-to-text → `POST /api/v1/questions` → Android text-to-speech. **Question answering is NOT implemented yet.** Speech recognition, speech synthesis, display design, camera controls, and web layout are client responsibilities; the backend currently returns text/JSON and **does not generate speech/audio**.
+**Flutter responsibilities:** Camera preview, voice recognition, speaking returned text, accessible user interface, device permissions, REST HTTP client, network/lifecycle handling. The backend returns JSON/text and does **not** synthesize audio or stream audio to the phone.
 
 ---
 
-## 8. Provisional future API — for integration planning only
+## 8. Planned integration additions — **NOT IMPLEMENTED**
 
-Nothing in this section is a working route. Names, payloads, authorization, retention, and error behavior must be confirmed when Student 1 implements the corresponding features. Client developers may use **local mocks**, but should not rely on live backend availability.
+The routes and protocols described in this section are **proposals only** and must not be called until Student 1 implements and tests them and updates this contract. **`POST /api/v1/questions` is already implemented and is documented in Section 5.9, not here.**
 
-### 8.1 Submit a user question — PLANNED
+### 8.1 Flutter / WebRTC streaming and signaling — PLANNED
 
-`POST /api/v1/questions`  
-`Content-Type: application/json`
+The team has chosen **Flutter (Dart)** for the Android client and **WebRTC** for transmitting camera video to the server, to address the university requirement for live video. The physical target phone is a **Motorola Moto G 5G (2023), model XT2313-6**. Test its actual installed Android version and camera/permission behavior.
 
-Proposed request:
+**Proposed media flow:**
 
-```json
-{
-  "session_id": "session_7c76f6a3e69348d6b174b13912e388cf",
-  "question": "What was written on the door?",
-  "language": "en"
-}
+```text
+Motorola camera
+  → Flutter flutter_webrtc video track
+  → WebRTC signaling / peer connection (TO BE DESIGNED)
+  → Python WebRTC receiver (TO BE IMPLEMENTED; aiortc is a candidate)
+  → selective JPEG/video-frame extraction (TO BE INTEGRATED)
+  → existing YOLO + EasyOCR + CLIP frame-processing/storage pipeline
+  → PostgreSQL + pgvector / retained JPEGs
+  → existing POST /api/v1/questions → Gemini Vision → JSON
+  → Flutter text-to-speech
 ```
 
-Proposed response:
+**No signaling URL, SDP payload, ICE candidate format, WebRTC peer route, audio track, or streaming session lifecycle is specified today.** Student 1 and Student 2 must jointly decide how WebRTC signaling identifies the existing `session_id`, how timestamps are propagated, which frames are retained, how reconnection works, and whether the dashboard subscribes to the same media stream.
 
-```json
-{
-  "answer": "The sign on the door says Library.",
-  "language": "en",
-  "uncertain": false,
-  "frame_ids": [42],
-  "created_at": "2026-11-12T10:31:00Z"
-}
-```
+**Current REST compatibility:** `/api/v1/frames` remains a JPEG multipart upload and **does not accept WebRTC/video streams**. It can remain a useful standalone smoke test or fallback even after WebRTC is added. The server needs explicit media-receiving code; installing `flutter_webrtc` on the phone alone will not enable streaming. STUN/TURN/ICE and any associated transport security need appropriate testing; don't expose the unauthenticated REST API to the public internet.
 
-`answer` is text for the client to present or speak. `frame_ids` refers to evidence frames. `uncertain=true` should be used when visual evidence is weak. The system must not claim that an environment is safe. Multilingual question/answer behavior and question-history retention are **not** implemented/finalized yet.
+**Processing cadence:** Neither exactly one frame per second nor any other sustained rate has been demonstrated on the CPU-only backend. Measure YOLO/OCR/CLIP processing latency; avoid an unbounded frame queue and select useful/sharp/nonduplicate frames where feasible. The existing local frame-selector/video-import utility does not automatically select frames from live WebRTC.
 
-### 8.2 Question history — PLANNED
+### 8.2 Time-aware and intent-aware frame selection — PLANNED
 
-`GET /api/v1/questions?session_id=<SESSION_ID>`
+- **Current-scene questions** ("What is in front of me?", "Is the door open?"): use the newest *sufficiently fresh* camera frame, or explicitly report that no fresh frame is available. Never quietly substitute an older CLIP match as though it were current.
+- **Historical-time questions** ("What was ahead five minutes ago?"): filter frames around the requested time.
+- **Semantic-memory questions** ("Where did I see a bottle?"): search CLIP embeddings with pgvector.
+- **Combined time + semantics**: filter by a meaningful time window and rank eligible frames by semantic similarity.
+- **Capture timestamps**: design a device capture-time field and its validation/storage semantics separately from backend receipt/save time. Do not assume `POST /api/v1/frames` already supports this field.
+- **Multilingual retrieval**: the current CLIP text model is English-oriented; French retrieval succeeded once but Arabic and broad French ranking require evaluation. Translation to English for retrieval is a potential enhancement, not existing behavior.
 
-Proposed response:
+These changes require backend routing/query logic (and potentially new API fields), not a modification inside CLIP itself. Flutter should never invent unsupported fields.
 
-```json
-{
-  "session_id": "session_7c76f6a3e69348d6b174b13912e388cf",
-  "items": [
-    {
-      "question_id": 1,
-      "question": "What was written on the door?",
-      "answer": "The sign says Library.",
-      "language": "en",
-      "uncertain": false,
-      "created_at": "2026-11-12T10:31:00Z"
-    }
-  ]
-}
-```
+### 8.3 Question history / dashboard — PLANNED
 
-### 8.3 Gemini Flash visual answers and streaming — PLANNED
+The project also requires a web dashboard showing live stream, status, a recent-frame timeline, and past questions and answers. The backend does **not** currently persist a queryable question history or expose dashboard analytics endpoints.
 
-- **Already implemented:** OpenCLIP embeds accepted JPEG frames (best effort) and text descriptions; PostgreSQL pgvector stores/queries 512-dimensional vectors, and the public `POST /api/v1/frames/search` route returns ranked matches as described in Section 5.8.
-- **Planned:** A backend-managed `POST /api/v1/questions` flow will retrieve relevant, session-scoped frames, validate that evidence is still available, and ask **Gemini Flash** to produce a grounded natural-language answer. Gemini is the intended first provider; a provider-independent design could allow GPT Vision later. The provider call, API key management, prompt/evidence rules, and response are **not implemented yet**.
-- **Planned client behavior:** Android may convert spoken questions to text and read returned answers aloud via its own speech-to-text/text-to-speech components. The server does not currently accept audio or return synthesized speech.
-- **Planned streaming/capture changes:** A streaming/signaling protocol, reconnect behavior, original capture-timestamp rules, and any alternate transport require a separate agreed contract. **No streaming or WebRTC endpoint is currently implemented.** Input remains repeated JPEG upload over HTTP.
+A possible future history route, **NOT IMPLEMENTED**, is:
+
+`GET /api/v1/questions?session_id=<REAL_SESSION_ID>`
+
+Its response, pagination, retention and access controls have **not been finalized**. Do not build client logic against a proposed schema without joint agreement. The current implemented question route is **POST** only.
 
 ---
 
@@ -530,13 +602,16 @@ Proposed response:
 8. **No Arabic OCR:** `ar` is accepted for session metadata, but EasyOCR currently loads only English/French.
 9. **No guaranteed object recognition correctness:** YOLO is limited by its pretrained classes and can mislabel items. An empty detection or OCR response is a legitimate result.
 10. **No browser CORS policy yet:** Coordinate backend configuration for cross-origin browser integration before treating a cross-origin dashboard as supported.
-11. **Embeddings and retention:** The current `clip_embedding` is a column on the frame row, so deleting that row removes its stored vector. Semantic retrieval also excludes expired rows before physical cleanup. Future question history, external vision-provider processing, image-access logs, and analytics retention require separate explicit rules; do not assume external providers delete data on the backend retention schedule.
+11. **Embeddings and retention:** The current `clip_embedding` is a column on the frame row, so deleting that row removes its stored vector. Semantic retrieval excludes expired rows before physical cleanup. Gemini requests currently transmit selected original JPEGs to an external AI provider; **local 30-minute retention does not determine Google's provider-side data retention**. Future question history, image-access logs and analytics require explicit retention rules.
+12. **Current-scene freshness is not guaranteed yet:** Questions use CLIP similarity rather than latest-frame/time-aware retrieval. Do not represent an older answer as the user's current surroundings.
+13. **AI uncertainty is not a safety certification:** `uncertain: false` reflects the model's generated status, not proof of correctness. Never assert that a path, doorway or obstacle is safe.
+14. **WebRTC is not implemented:** Neither a live video receiver nor signaling, broadcast to dashboard, device capture timestamp, or media-stream authentication is present yet.
 
 ---
 
 ## 10. Coordination rules and acceptance criteria
 
-**Stable today:** The **eight** implemented methods/paths and their current request/response field names as documented in Section 5. Client implementations should rely on these fields, not on future example fields.
+**Stable today:** The **nine** implemented methods/paths and their current request/response field names as documented in Section 5. Client implementations should rely on these fields, not on future example fields.
 
 **Before adding or changing an endpoint:** Agree on method, URL, request body/parts, types, response JSON, errors, authorization, timestamp meaning, and retention. Update this document and verify the working endpoint using FastAPI `/docs` and a real integration request.
 
@@ -549,12 +624,15 @@ Proposed response:
 - `GET /status` returns a readable backend/database state.
 - The client handles timeout, network failure, non-JSON errors, empty detections/OCR, and session deletion without claiming that all visual files are immediately erased.
 - Retrieval: `GET /frames` returns only unexpired frames from the requested session; time filters include the matching timestamp; `GET /frames/{id}/image` returns the original JPEG for the matching session, and `404` for wrong sessions, missing images, or expired frames.
-- Semantic search: `POST /frames/search` returns ranked eligible frames in the requested session, validates `query` and `limit`, returns empty results appropriately, and does not expose missing/expired embeddings. **Manual Swagger ranking tests have passed; targeted automated tests remain to be added.**
-- Later: verify grounded question-answering, voice-client integration, and streaming separately once implemented.
+- Semantic search: `POST /frames/search` returns ranked eligible frames in the requested session, validates `query` and `limit`, returns empty results appropriately, and does not expose missing/expired embeddings. **Manual Swagger ranking tests have passed; no new semantic-search-only automated test was reported in the last reviewed v1.4 baseline.**
+- Questions: `POST /api/v1/questions` returns `200` with text answer, `language`, `uncertain`, `frame_ids` and `created_at`; handles no-image fallback (`200`, `frame_ids: []`), bad session (`404`), invalid body (`422`), and provider failure (`503`). Six mock-based backend tests were reported passing, but Flutter has not called this endpoint yet.
+- Flutter/WebRTC: verify the real Motorola, session creation, image frame transfer, live WebRTC reception (when added), time-aware retrieval (when added), microphone/TTS accessibility, and dashboard stream separately. None should be marked implemented merely because the REST backend tests pass.
 
 ---
 
 ## 11. Version and change history
+
+**v1.5 — 17 November 2026:** Promoted **`POST /api/v1/questions`** from PLANNED to **IMPLEMENTED** and documented request/response fields, supported languages, single-JPEG Gemini evidence, semantic top-three candidate lookup, localized no-image fallback, uncertainty semantics, and HTTP `404`/`422`/`503` handling. Updated automated-test count from 27 to **33 reported passing**, including six question tests. Updated the client end-to-end sequence to include question answering. Added **Flutter + WebRTC architecture as planned only**, along with time-aware retrieval, camera timestamps, stream-to-processing bridging, security and integration requirements. Original v1.4 endpoint details remain the baseline for existing REST routes.
 
 **v1.4 — 16 November 2026:** Documented the **eighth implemented endpoint**, `POST /api/v1/frames/search`, including exact JSON fields, validation, `200` response schema, ranked cosine metrics, 30-minute/session filtering, and error behavior. Updated uploads to reflect best-effort OpenCLIP ViT-B-32 embedding into PostgreSQL pgvector `vector(512)`. Recorded successful real chair/bottle and people/activity semantic-ranking demonstrations and **27 existing passing tests** (no new dedicated search tests yet). Clarified the voice-first Android flow, optional image retrieval, and the planned (not yet callable) **Gemini Flash** questions endpoint.
 
@@ -566,4 +644,4 @@ Proposed response:
 
 **v1.0:** Initial proposed interface. Some routes in that draft were not yet built.
 
-**Contract status:** Ready to share as an **integration reference for implemented endpoints**. Future endpoints remain subject to joint agreement and implementation.
+**Contract status:** Ready to share with the Flutter developer as an **integration reference for the nine reported implemented REST endpoints**. The v1.5 questions specification is grounded in Student 1's reported implementation and automated/manual results, but unlike the earlier eight-route v1.4 snapshot, **the latest source tree was not available for an independent line-by-line code audit when this revision was prepared**. Before final client implementation, cross-check `POST /api/v1/questions` and all field schemas using the running server's `/openapi.json` or `/docs`. All WebRTC, live-timestamp, and history additions remain subject to joint agreement and implementation.
