@@ -1,11 +1,11 @@
-# API Contract v1.5 — Backend Integration Reference
+# API Contract v1.6 — Backend Integration Reference
 ## Multimedia Database – AI Vision Assistant
 
-**Updated:** 17 November 2026  
+**Updated:** 19 November 2026  
 **Backend owner:** Student 1  
 **Client application / interface owner:** Student 2  
 **Backend implementation:** Python FastAPI, PostgreSQL 18 + pgvector, OpenCV, YOLO11s, EasyOCR, OpenCLIP ViT-B-32  
-**Status:** Development integration draft; preserves v1.4 verified endpoint specifications and adds the implemented question endpoint using reported code behavior/tests. Validate against live `/openapi.json` before shipping.
+**Status:** Development integration draft. Preserves v1.5 implemented REST specifications and records the proposed MediaMTX/WHIP/RTSP integration. Validate endpoints against live `/openapi.json` before shipping.
 
 > **Purpose:** This document describes what the backend currently provides, the exact HTTP requests and responses clients must use, and the backend features still being developed. It does **not** prescribe a mobile framework, web framework, user-interface design, or client-side implementation technology.
 >
@@ -28,7 +28,7 @@ The client application is responsible for its user-facing features, obtaining ca
 - A **separate local test-video utility** that samples video frames, measures sharpness, compares frames for duplicates, and processes selected frames through YOLO, OCR, and PostgreSQL. **Its frame-selection behavior is not yet active in the live upload endpoint.**
 - Automated backend tests and real-media testing. The latest reported backend test run passed **33 tests** (including six mocked question-endpoint tests); a real 26-frame video import succeeded, and automatic frame/JPEG expiration was visually verified. Successful Swagger/manual tests covered semantic search, image retrieval, English/French visual questions, and uncertainty. **These results do not establish that Flutter, WebRTC, or an external phone client has been connected.**
 
-**Already implemented:** grounded Gemini visual question answering using `gemini-3.5-flash-lite`, as well as CLIP embeddings and pgvector semantic search. **Planned, NOT implemented yet:** true Android camera capture timestamps; current-scene versus historical question routing; question history; WebRTC signaling/receiving; live video dashboard; client authentication; dashboard analytics endpoints. FAISS is not used by the current backend.
+**Already implemented:** grounded Gemini visual question answering using `gemini-3.5-flash-lite`, as well as CLIP embeddings and pgvector semantic search. **Planned, NOT implemented yet in this project:** Python RTSP ingestion from MediaMTX; true Android camera capture timestamps; current-scene versus historical question routing; question history; Flutter/MediaMTX live integration; live video dashboard; client authentication; dashboard analytics endpoints. FAISS is not used by the current backend.
 
 ---
 
@@ -83,7 +83,7 @@ The laptop firewall must permit connections on the trusted development network i
 | Semantic retrieval | `POST /api/v1/frames/search` accepts a text description and returns ranked frame metadata, not a spoken answer |
 | Visual questions | `POST /api/v1/questions` retrieves an eligible JPEG and asks Gemini Vision to produce a short text answer; no audio bytes returned |
 | Mobile framework | Flutter/Dart planned for Motorola Moto G 5G (2023), model XT2313-6; not yet integrated |
-| WebRTC transport | **Planned only**; `POST /api/v1/frames` remains multipart JPEG upload, not a video/stream endpoint |
+| Live streaming design | **Planned only**: Flutter publishes via WebRTC/WHIP to MediaMTX; Python ingests MediaMTX RTSP output internally; `POST /api/v1/frames` remains multipart JPEG upload, not a stream endpoint |
 | Authentication | **Not implemented.** Session IDs identify data but do not authorize access |
 | Encryption | Development HTTP only; no HTTPS configuration in the current backend |
 | Client choice | Any client capable of sending HTTP requests according to these specifications |
@@ -106,7 +106,7 @@ The laptop firewall must permit connections on the trusted development network i
 | `GET` | `/api/v1/questions?session_id=...` | **PLANNED** | Retrieve question history |
 | `GET` | `/api/v1/frames?session_id=...` | **IMPLEMENTED** | List retained frames, optionally filtered by capture time |
 | `GET` | `/api/v1/frames/{frame_id}/image?session_id=...` | **IMPLEMENTED** | Return retained JPEG bytes for the supplied session |
-| Streaming / signaling routes | Not defined | **PLANNED** | Flutter/WebRTC live camera transport and Python receiver |
+| Live MediaMTX transport | Outside the FastAPI endpoint inventory | **PLANNED** | Flutter publishes to MediaMTX WHIP; Python reads MediaMTX RTSP output (no custom Python WebRTC receiver planned) |
 | Analytics / dashboard API | Not defined | **PLANNED** | Future measurements if agreed |
 
 **`POST /api/v1/frames`**, **`GET /api/v1/frames`**, and **`POST /api/v1/frames/search`** are different operations: multipart JPEG upload, query-parameter frame listing, and JSON semantic search respectively.
@@ -524,18 +524,32 @@ The questions endpoint may also return `503` if the Gemini provider is unavailab
 
 ---
 
-## 7. End-to-end integration sequence available today
+## 7. End-to-end integration sequences
 
-1. Send `GET /api/v1/health` to confirm backend reachability; optionally use `GET /api/v1/status` to inspect database status.
-2. Send `POST /api/v1/sessions` with a valid `language` and optional `device_name`; persist the returned **real** `session_id` during the session.
-3. Obtain a JPEG and upload it to `POST /api/v1/frames` as `multipart/form-data`, with exact parts **`session_id`** and **`image`**. Read `frame_id`, `objects` and `ocr_text` from HTTP `201`.
-4. Optional diagnostics: list recent frames with `GET /api/v1/frames`, inspect saved JPEGs through `GET /api/v1/frames/{id}/image`, or perform standalone semantic matching with `POST /api/v1/frames/search`.
-5. Obtain question text (typed input or Flutter speech recognition). Send `POST /api/v1/questions` JSON with `session_id`, `question` and language `en`, `fr` or `ar`.
-6. On HTTP `200`, display `answer`, inspect `uncertain`/`frame_ids`, and use Flutter text-to-speech to speak the response. If `frame_ids` is empty, explain that the system needs a recent camera image. Handle `404`, `422`, `503`, network failure, and timeout.
-7. Repeat JPEG uploads at a paced rate only while authorized and while the app is active. **There is no working WebRTC stream receiver/signaling route yet.** If the project switches to video streaming, coordinate with Student 1 on extraction of frames into the same backend processing/storage pipeline.
-8. When ending a session, call `DELETE /api/v1/sessions/{session_id}` as appropriate, observing the existing caveat that the route is not a verified complete media purge.
+### 7.1 Working REST/JPEG flow — IMPLEMENTED
 
-**Flutter responsibilities:** Camera preview, voice recognition, speaking returned text, accessible user interface, device permissions, REST HTTP client, network/lifecycle handling. The backend returns JSON/text and does **not** synthesize audio or stream audio to the phone.
+1. Call `GET /api/v1/health` (and optionally `/status`).
+2. Call `POST /api/v1/sessions` and keep the returned `session_id`.
+3. Upload a valid JPEG with `POST /api/v1/frames`, multipart parts `session_id` and `image`. The backend runs YOLO/EasyOCR and attempts CLIP embedding, saves JPEG/metadata, and returns `frame_id`, `objects`, `ocr_text`.
+4. Optionally list frame history, retrieve JPEGs, or run standalone semantic search through the existing endpoints.
+5. Convert speech to text in Flutter (or accept a typed question) and call `POST /api/v1/questions` with the same session ID and requested language.
+6. Read the `answer`, `uncertain`, and `frame_ids` fields; Flutter speaks the returned answer through local text-to-speech. Handle `404`, `422`, `503` and network failures.
+7. End the session using the existing `DELETE` route when appropriate; note that complete media purging is not guaranteed.
+
+**These steps describe a working REST flow.** Streaming video, RTSP ingestion, and time-intent routing are not implied by current REST tests.
+
+### 7.2 Planned live-video flow — NOT IMPLEMENTED / NOT INTEGRATION-TESTED
+
+1. Flutter calls the **existing** `POST /api/v1/sessions` and retains the real ID.
+2. Flutter publishes its camera video to **MediaMTX using WebRTC/WHIP**. This uses the MediaMTX service/protocol, **not** a new FastAPI `/frames` or `/webrtc/offer` route.
+3. A session-to-stream association, agreed by both developers, lets the Python backend locate that session's MediaMTX stream. **No mapping scheme or start/stop REST routes are implemented or finalized.**
+4. **Python (Student 1)** opens the stream using **RTSP**, samples selected frames at a measured, CPU-sustainable cadence, and reuses the existing frame processing/persistence functions after refactoring. Save frame timestamps and `session_id` consistently.
+5. The existing `POST /api/v1/questions` takes question text from Flutter. Planned backend retrieval chooses a recent frame for current-scene questions, a timestamp-near frame for historical questions, or a CLIP match for semantic-memory questions. The endpoint's existing request and response fields should remain stable unless the contract is explicitly revised.
+6. The backend sends the selected saved JPEG and question to Gemini, returns JSON, and Flutter reads the answer aloud.
+7. The React dashboard may display the live stream from **MediaMTX WHEP or a compatible player**, while using FastAPI REST to display stored-frame history/status. Live dashboard playback is not provided by `GET /api/v1/frames`.
+8. On disconnect/stop, the client stops publishing and the backend RTSP reader terminates/reconnects according to an agreed lifecycle policy. Treat stream URLs, session isolation, permissions, and retention as security-sensitive.
+
+**Compatibility fallback:** Keep `POST /api/v1/frames` available for manual upload, smoke testing, or an explicitly designed fallback. Do **not** simultaneously upload every video frame over REST and send it through MediaMTX by default.
 
 ---
 
@@ -543,29 +557,46 @@ The questions endpoint may also return `503` if the Gemini provider is unavailab
 
 The routes and protocols described in this section are **proposals only** and must not be called until Student 1 implements and tests them and updates this contract. **`POST /api/v1/questions` is already implemented and is documented in Section 5.9, not here.**
 
-### 8.1 Flutter / WebRTC streaming and signaling — PLANNED
+### 8.1 Flutter → MediaMTX (WHIP) → Python (RTSP) — PLANNED
 
-The team has chosen **Flutter (Dart)** for the Android client and **WebRTC** for transmitting camera video to the server, to address the university requirement for live video. The physical target phone is a **Motorola Moto G 5G (2023), model XT2313-6**. Test its actual installed Android version and camera/permission behavior.
+The agreed **target architecture**, not an assertion of completed integration, uses **Flutter/Dart** on the Motorola Moto G 5G (2023), **WebRTC/WHIP** for upstream video transport, **MediaMTX** as the media server, and a **Python RTSP consumer** inside the backend. We are **not planning a custom `aiortc` WebRTC receiver or custom FastAPI SDP offer endpoint** unless the architecture is intentionally changed later.
 
-**Proposed media flow:**
+**Proposed video and question paths:**
 
 ```text
-Motorola camera
-  → Flutter flutter_webrtc video track
-  → WebRTC signaling / peer connection (TO BE DESIGNED)
-  → Python WebRTC receiver (TO BE IMPLEMENTED; aiortc is a candidate)
-  → selective JPEG/video-frame extraction (TO BE INTEGRATED)
-  → existing YOLO + EasyOCR + CLIP frame-processing/storage pipeline
-  → PostgreSQL + pgvector / retained JPEGs
-  → existing POST /api/v1/questions → Gemini Vision → JSON
-  → Flutter text-to-speech
+VIDEO PATH (planned)
+Motorola camera → Flutter flutter_webrtc → WebRTC/WHIP publish → MediaMTX
+    ├── RTSP output → Python ingest/selected-frame sampler → existing YOLO/EasyOCR/CLIP
+    │                 → saved JPEG + PostgreSQL/pgvector (session-scoped)
+    └── WHEP / compatible playback → React dashboard live player
+
+QUESTION PATH (existing REST + planned smarter retrieval)
+Flutter speech-to-text → POST /api/v1/questions (question text + session_id + language)
+    → selected stored JPEG → Gemini Vision → JSON answer → Flutter text-to-speech
 ```
 
-**No signaling URL, SDP payload, ICE candidate format, WebRTC peer route, audio track, or streaming session lifecycle is specified today.** Student 1 and Student 2 must jointly decide how WebRTC signaling identifies the existing `session_id`, how timestamps are propagated, which frames are retained, how reconnection works, and whether the dashboard subscribes to the same media stream.
+**Responsibility assignment:**
 
-**Current REST compatibility:** `/api/v1/frames` remains a JPEG multipart upload and **does not accept WebRTC/video streams**. It can remain a useful standalone smoke test or fallback even after WebRTC is added. The server needs explicit media-receiving code; installing `flutter_webrtc` on the phone alone will not enable streaming. STUN/TURN/ICE and any associated transport security need appropriate testing; don't expose the unauthenticated REST API to the public internet.
+| Component | Owner | Status in this project |
+|---|---|---|
+| Flutter camera, permissions, accessible UI, speech-to-text and text-to-speech | Student 2 | Planned/client implementation not yet verified |
+| WebRTC/WHIP publisher and MediaMTX installation/configuration, including RTSP availability | Student 2 | Planned/client-side integration not yet verified |
+| React dashboard and MediaMTX playback via WHEP/compatible method | Student 2 | Planned/not yet verified |
+| Python RTSP stream connection, frame extraction, sampling, reconnection | Student 1 | **Not implemented** |
+| YOLO/OCR/CLIP, PostgreSQL storage, Gemini REST answering | Student 1 | **Implemented for JPEG uploads**; shared processing refactor for live frames pending |
+| Stream name ↔ session ID mapping, end-to-end security/network testing | Both | **To define and test** |
 
-**Processing cadence:** Neither exactly one frame per second nor any other sustained rate has been demonstrated on the CPU-only backend. Measure YOLO/OCR/CLIP processing latency; avoid an unbounded frame queue and select useful/sharp/nonduplicate frames where feasible. The existing local frame-selector/video-import utility does not automatically select frames from live WebRTC.
+**What the parties must agree before streaming integration:**
+
+- The **MediaMTX publish URL/path** and **RTSP read URL/path**, including which host is reachable from phone, laptop/backend and dashboard; do not hardcode sample IP addresses as real endpoints.
+- A reliable **stream-to-`session_id` binding**, including validation that an incoming stream belongs to the same session used for `/questions`. A stream path must not be treated as authentication by itself.
+- Stream creation/disconnection/reconnection, deletion behavior, stale-stream detection and how the Python RTSP reader is started and stopped. Stream-control REST endpoints are **not implemented** and should only be added if required.
+- WHIP/WHEP/browser compatibility, network ports, ICE/NAT/firewall behavior, CORS where applicable, and secure access. Do not publish an unauthenticated development setup to the internet.
+- Frame sampling, maximum processing backlog, JPEG persistence, timestamp source, retention and maximum acceptable end-to-end answer latency. Measure performance on the actual CPU-only laptop; do not promise a fixed 5 Hz or 1 fps processing rate.
+
+**Important boundary:** MediaMTX transports video; it does **not** call FastAPI `/api/v1/frames` or automatically run YOLO. The Python RTSP ingestion worker must explicitly extract and submit selected video frames into the same internal backend processing/storage pipeline used by the existing JPEG endpoint. The 9 implemented REST endpoint paths remain unchanged.
+
+**Non-streaming fallback:** `POST /api/v1/frames` still accepts a single JPEG via multipart `session_id` + `image`. It is a test/fallback route, not a WHIP endpoint.
 
 ### 8.2 Time-aware and intent-aware frame selection — PLANNED
 
@@ -598,14 +629,14 @@ Its response, pagination, retention and access controls have **not been finalize
 4. **No client authentication or image-access control yet:** Use only consenting test participants and a controlled development network. Never expose database credentials, model API keys, or other secrets in client code.
 5. **No face recognition** is part of the implemented backend. Do not infer identities from camera frames.
 6. **No live sharpness/duplicate rejection:** `frame_selector.py` and the local `video_import.py` utility exist, but the HTTP upload endpoint processes each accepted image without automatically skipping blurred/duplicate frames.
-7. **No original camera timestamp yet:** `captured_at` is presently populated at backend save time; time filters currently operate on this value. Real capture-time support requires a future coordinated API change.
+7. **No original camera timestamp yet:** `captured_at` is presently populated at backend save time; time filters currently operate on this value. The planned RTSP worker can initially record an explicit backend-observation timestamp, but that must not be mislabeled an original camera capture time; true device timestamps need a deliberate, tested design.
 8. **No Arabic OCR:** `ar` is accepted for session metadata, but EasyOCR currently loads only English/French.
 9. **No guaranteed object recognition correctness:** YOLO is limited by its pretrained classes and can mislabel items. An empty detection or OCR response is a legitimate result.
 10. **No browser CORS policy yet:** Coordinate backend configuration for cross-origin browser integration before treating a cross-origin dashboard as supported.
 11. **Embeddings and retention:** The current `clip_embedding` is a column on the frame row, so deleting that row removes its stored vector. Semantic retrieval excludes expired rows before physical cleanup. Gemini requests currently transmit selected original JPEGs to an external AI provider; **local 30-minute retention does not determine Google's provider-side data retention**. Future question history, image-access logs and analytics require explicit retention rules.
 12. **Current-scene freshness is not guaranteed yet:** Questions use CLIP similarity rather than latest-frame/time-aware retrieval. Do not represent an older answer as the user's current surroundings.
 13. **AI uncertainty is not a safety certification:** `uncertain: false` reflects the model's generated status, not proof of correctness. Never assert that a path, doorway or obstacle is safe.
-14. **WebRTC is not implemented:** Neither a live video receiver nor signaling, broadcast to dashboard, device capture timestamp, or media-stream authentication is present yet.
+14. **Live-stream integration is not implemented in this backend:** The target is Flutter WHIP → MediaMTX → Python RTSP ingestion, with MediaMTX dashboard playback. The RTSP worker, reliable stream/session association, device capture timestamps, streaming authentication and end-to-end validation are not implemented or verified.
 
 ---
 
@@ -626,11 +657,13 @@ Its response, pagination, retention and access controls have **not been finalize
 - Retrieval: `GET /frames` returns only unexpired frames from the requested session; time filters include the matching timestamp; `GET /frames/{id}/image` returns the original JPEG for the matching session, and `404` for wrong sessions, missing images, or expired frames.
 - Semantic search: `POST /frames/search` returns ranked eligible frames in the requested session, validates `query` and `limit`, returns empty results appropriately, and does not expose missing/expired embeddings. **Manual Swagger ranking tests have passed; no new semantic-search-only automated test was reported in the last reviewed v1.4 baseline.**
 - Questions: `POST /api/v1/questions` returns `200` with text answer, `language`, `uncertain`, `frame_ids` and `created_at`; handles no-image fallback (`200`, `frame_ids: []`), bad session (`404`), invalid body (`422`), and provider failure (`503`). Six mock-based backend tests were reported passing, but Flutter has not called this endpoint yet.
-- Flutter/WebRTC: verify the real Motorola, session creation, image frame transfer, live WebRTC reception (when added), time-aware retrieval (when added), microphone/TTS accessibility, and dashboard stream separately. None should be marked implemented merely because the REST backend tests pass.
+- Flutter/MediaMTX/RTSP: verify session creation on Motorola, WHIP video publication, MediaMTX stream readiness, Python RTSP ingestion, stored-frame association to the correct session, fresh-frame versus historical retrieval, microphone/STT/TTS accessibility, and WHEP dashboard playback separately. None should be marked implemented merely because the REST backend tests pass.
 
 ---
 
 ## 11. Version and change history
+
+**v1.6 — 19 November 2026:** Replaced the earlier proposed direct Python `aiortc` WebRTC receiver with the **planned MediaMTX-based design**: Flutter WHIP publisher → MediaMTX server → Python RTSP sampler/AI ingestion, plus MediaMTX live playback for the React dashboard. Clarified Student 2 vs Student 1 responsibilities, stream/session mapping, REST vs streaming separation, speech-to-text and text-to-speech flow, CPU cadence/retention concerns, and current-scene/history routing plans. Preserved **all nine implemented REST endpoint methods, paths, and request/response schemas unchanged**. This is documentation of an integration plan, **not** confirmation that live video ingestion works.
 
 **v1.5 — 17 November 2026:** Promoted **`POST /api/v1/questions`** from PLANNED to **IMPLEMENTED** and documented request/response fields, supported languages, single-JPEG Gemini evidence, semantic top-three candidate lookup, localized no-image fallback, uncertainty semantics, and HTTP `404`/`422`/`503` handling. Updated automated-test count from 27 to **33 reported passing**, including six question tests. Updated the client end-to-end sequence to include question answering. Added **Flutter + WebRTC architecture as planned only**, along with time-aware retrieval, camera timestamps, stream-to-processing bridging, security and integration requirements. Original v1.4 endpoint details remain the baseline for existing REST routes.
 
@@ -644,4 +677,4 @@ Its response, pagination, retention and access controls have **not been finalize
 
 **v1.0:** Initial proposed interface. Some routes in that draft were not yet built.
 
-**Contract status:** Ready to share with the Flutter developer as an **integration reference for the nine reported implemented REST endpoints**. The v1.5 questions specification is grounded in Student 1's reported implementation and automated/manual results, but unlike the earlier eight-route v1.4 snapshot, **the latest source tree was not available for an independent line-by-line code audit when this revision was prepared**. Before final client implementation, cross-check `POST /api/v1/questions` and all field schemas using the running server's `/openapi.json` or `/docs`. All WebRTC, live-timestamp, and history additions remain subject to joint agreement and implementation.
+**Contract status:** Ready to share with the Flutter developer as an **integration reference for the nine reported implemented REST endpoints** and a **clearly labeled proposed MediaMTX integration plan**. This revision was based on the uploaded v1.5 contract and conversation decisions; no new source audit or live-stream test was performed. Cross-check actual endpoints using the running server's `/openapi.json` or `/docs`. Python RTSP ingestion, stream/session association, capture timestamps, temporal retrieval and dashboard playback remain subject to implementation and testing.
