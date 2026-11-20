@@ -107,6 +107,41 @@ app = FastAPI(
 )
 
 
+# Shared entry point for a decoded OpenCV frame.
+# Used by the existing JPEG endpoint and later by the RTSP reader.
+def process_incoming_frame(frame, session_id):
+    """Analyze and persist one BGR frame for a known session.
+
+    Models are lazily initialized once per FastAPI process, and the same
+    lock serializes inference for HTTP uploads and future RTSP ingestion.
+    The existing process_frame() owns session validation and persistence.
+    """
+    with processing_lock:
+        if not hasattr(app.state, "ai_models"):
+            print("Loading YOLO11s and EasyOCR...")
+
+            yolo_model = YOLO("yolo11s.pt")
+            ocr_reader = easyocr.Reader(
+                ["en", "fr"],
+                gpu=False,
+            )
+
+            app.state.ai_models = (
+                yolo_model,
+                ocr_reader,
+            )
+            print("AI models loaded successfully.")
+
+        yolo_model, ocr_reader = app.state.ai_models
+
+        return process_frame(
+            frame=frame,
+            session_id=session_id,
+            yolo_model=yolo_model,
+            ocr_reader=ocr_reader,
+        )
+
+
 # Health check endpoint
 @app.get("/api/v1/health")
 def health_check():
@@ -219,36 +254,11 @@ def upload_frame(
             detail="Image resolution is too large",
         )
 
-    # Step 5: Load and reuse AI models
-    with processing_lock:
-
-        if not hasattr(app.state, "ai_models"):
-
-            print("Loading YOLO11s and EasyOCR...")
-
-            yolo_model = YOLO("yolo11s.pt")
-
-            ocr_reader = easyocr.Reader(
-                ["en", "fr"],
-                gpu=False,
-            )
-
-            app.state.ai_models = (
-                yolo_model,
-                ocr_reader,
-            )
-
-            print("AI models loaded successfully.")
-
-        yolo_model, ocr_reader = app.state.ai_models
-
-        # Step 6: Process and save frame
-        result = process_frame(
-            frame=frame,
-            session_id=session_id,
-            yolo_model=yolo_model,
-            ocr_reader=ocr_reader,
-        )
+    # Both JPEG uploads and future RTSP frames use this entry point.
+    result = process_incoming_frame(
+        frame=frame,
+        session_id=session_id,
+    )
 
     return {
         "frame_id": result["frame_id"],
