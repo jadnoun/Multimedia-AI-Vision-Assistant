@@ -344,16 +344,37 @@ def update_frame_clip_embedding(frame_id, embedding):
 
 
 
-def search_frames_by_embedding(session_id, embedding, limit=5):
+
+def search_frames_by_embedding(
+    session_id,
+    embedding,
+    limit=5,
+    start_time=None,
+    end_time=None,
+):
     """
-    Find the most visually relevant, unexpired frames
-    within one session using CLIP cosine distance.
+    Find relevant, unexpired frames using CLIP cosine distance.
+
+    Optional timezone-aware timestamps restrict the search
+    to a particular captured_at time window.
     """
     import math
     from datetime import datetime, timedelta, timezone
 
     if not 1 <= limit <= 20:
         raise ValueError("limit must be between 1 and 20")
+
+    if start_time is not None:
+        if start_time.tzinfo is None or start_time.utcoffset() is None:
+            raise ValueError("start_time must include a timezone")
+
+    if end_time is not None:
+        if end_time.tzinfo is None or end_time.utcoffset() is None:
+            raise ValueError("end_time must include a timezone")
+
+    if start_time is not None and end_time is not None:
+        if start_time > end_time:
+            raise ValueError("start_time cannot be after end_time")
 
     if len(embedding) != 512:
         raise ValueError("CLIP embedding must contain 512 values")
@@ -383,10 +404,27 @@ def search_frames_by_embedding(session_id, embedding, limit=5):
             WHERE session_id = %s
               AND saved_at > %s
               AND clip_embedding IS NOT NULL
+              AND (
+                  %s::timestamptz IS NULL
+                  OR captured_at >= %s::timestamptz
+              )
+              AND (
+                  %s::timestamptz IS NULL
+                  OR captured_at <= %s::timestamptz
+              )
             ORDER BY cosine_distance ASC, frame_id DESC
             LIMIT %s
             """,
-            (vector_value, session_id, cutoff, limit),
+            (
+                vector_value,
+                session_id,
+                cutoff,
+                start_time,
+                start_time,
+                end_time,
+                end_time,
+                limit,
+            ),
         )
 
         return cursor.fetchall()

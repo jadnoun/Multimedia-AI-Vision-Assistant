@@ -37,3 +37,97 @@ def is_current_scene_question(question: str) -> bool:
         question.strip().lower().replace("’", "'").rstrip("?.!؟ ").split()
     )
     return normalized in CURRENT_SCENE_QUESTIONS
+
+
+
+
+# ============================================================
+# Step 3B — Explicit historical-time question detection
+# English and French only
+# ============================================================
+
+import re
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class HistoricalTimeQuestion:
+    minutes_ago: int
+    search_query: str | None = None
+
+
+_HISTORICAL_PATTERNS = (
+    # English: time-only question
+    (
+        re.compile(
+            r"^what did i see (?P<minutes>[0-9]+) minutes? ago$"
+        ),
+        False,
+    ),
+
+    # English: time + object
+    (
+        re.compile(
+            r"^did i see (?P<object>.+?) "
+            r"(?P<minutes>[0-9]+) minutes? ago$"
+        ),
+        True,
+    ),
+
+    # French: time-only question
+    (
+        re.compile(
+            r"^qu'est-ce que j'ai vu il y a "
+            r"(?P<minutes>[0-9]+) minutes?$"
+        ),
+        False,
+    ),
+
+    # French: time + object
+    (
+        re.compile(
+            r"^est-ce que j'ai vu (?P<object>.+?) "
+            r"il y a (?P<minutes>[0-9]+) minutes?$"
+        ),
+        True,
+    ),
+)
+
+
+def parse_historical_time_question(
+    question: str,
+) -> HistoricalTimeQuestion | None:
+    """
+    Recognize reviewed English/French historical-time questions.
+
+    Return the time offset and optional semantic-search text.
+    Do not calculate timestamps or query the database here.
+    """
+    normalized = " ".join(
+        question.strip()
+        .lower()
+        .replace("’", "'")
+        .rstrip("?.! ")
+        .split()
+    )
+
+    for pattern, has_object in _HISTORICAL_PATTERNS:
+        match = pattern.fullmatch(normalized)
+
+        if match is None:
+            continue
+
+        minutes_ago = int(match.group("minutes"))
+
+        search_query = (
+            match.group("object").strip()
+            if has_object
+            else None
+        )
+
+        return HistoricalTimeQuestion(
+            minutes_ago=minutes_ago,
+            search_query=search_query,
+        )
+
+    return None

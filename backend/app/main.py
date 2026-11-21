@@ -34,7 +34,10 @@ from backend.app.postgres_database import (
 
 # PostgreSQL AI processing
 from backend.app.postgres_frame_processor import process_frame
-from backend.app.question_intent import is_current_scene_question
+from backend.app.question_intent import (
+    is_current_scene_question,
+    parse_historical_time_question,
+)
 
 # PostgreSQL 30-minute frame cleanup
 from backend.app.postgres_frame_storage import (
@@ -554,6 +557,90 @@ def search_frames(request: SearchFramesRequest):
     }
 
 
+# ============================================================
+# Step 3B — Internal historical frame retrieval
+# ============================================================
+
+def retrieve_historical_candidates(session_id, historical, now=None):
+    """
+    Retrieve candidate frames for historical questions.
+
+    Time-only questions use nearest-timestamp ranking.
+    Time + object questions use time-filtered CLIP search.
+    """
+    from backend.app.historical_time import (
+        historical_time_window,
+        rank_frames_by_time,
+    )
+    from backend.app.clip_embeddings import embed_text
+    from backend.app.postgres_database import (
+        search_frames_by_embedding,
+    )
+
+    # Verify session ownership and existence.
+    if get_session(session_id) is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Session not found",
+        )
+
+    window = historical_time_window(
+        historical.minutes_ago,
+        now=now,
+    )
+
+    # Never fall back to unrelated frames.
+    if window is None:
+        return {"items": []}
+
+    target, start_time, end_time = window
+
+    # Case 1: Time-only historical question.
+    if historical.search_query is None:
+        result = retrieve_frames(
+            session_id=session_id,
+            start_time=start_time,
+            end_time=end_time,
+            limit=100,
+        )
+
+        ranked_items = rank_frames_by_time(
+            result["items"],
+            target,
+        )
+
+        return {"items": ranked_items[:3]}
+
+    # Case 2: Historical question with an object.
+    with processing_lock:
+        embedding = embed_text(historical.search_query)
+
+    frames = search_frames_by_embedding(
+        session_id=session_id,
+        embedding=embedding,
+        limit=3,
+        start_time=start_time,
+        end_time=end_time,
+    )
+
+    items = []
+
+    for frame in frames:
+        items.append({
+            "frame_id": frame["frame_id"],
+            "timestamp": format_utc_timestamp(
+                frame["captured_at"]
+            ),
+            "objects": frame["objects_json"] or [],
+            "ocr_text": frame["ocr_text"] or "",
+            "cosine_similarity": round(
+                1.0 - float(frame["cosine_distance"]),
+                4,
+            ),
+        })
+
+    return {"items": items}
+
 
 # ============================================================
 # Ask a question using CLIP + YOLO + OCR + Gemini Vision
@@ -586,15 +673,33 @@ def ask_question(request: AskQuestionRequest):
     # The existing frame-list route already enforces session isolation,
     # retention, ordering and metadata formatting. For everything else,
     # preserve the pre-existing CLIP retrieval behavior unchanged.
+
+    # Step 3B: Detect explicit historical-time questions.
+    historical = parse_historical_time_question(question)
+
     if is_current_scene_question(question):
+        # Step 3A: Preserve current-scene routing.
         now = datetime.now(timezone.utc)
+
         search_result = retrieve_frames(
             session_id=request.session_id,
-            start_time=now - timedelta(seconds=CURRENT_SCENE_MAX_AGE_SECONDS),
+            start_time=now - timedelta(
+                seconds=CURRENT_SCENE_MAX_AGE_SECONDS
+            ),
             end_time=now,
             limit=3,
         )
+
+    elif historical is not None:
+        # Step 3B: Retrieve historical visual evidence.
+        # Never fall back to unrelated semantic matches.
+        search_result = retrieve_historical_candidates(
+            session_id=request.session_id,
+            historical=historical,
+        )
+
     else:
+        # Preserve existing semantic CLIP behavior.
         search_result = search_frames(
             SearchFramesRequest(
                 session_id=request.session_id,
@@ -635,6 +740,7 @@ def ask_question(request: AskQuestionRequest):
         .replace("+00:00", "Z")
     )
 
+
     # Step 4: Handle missing or expired camera frames.
     if image_bytes is None:
         no_image_answers = {
@@ -642,6 +748,16 @@ def ask_question(request: AskQuestionRequest):
             "fr": "Je n'ai pas d'image récente de la caméra à vérifier.",
             "ar": "ليس لدي صورة حديثة من الكاميرا للتحقق.",
         }
+
+        # Historical questions need a different message.
+        if historical is not None:
+            no_image_answers["en"] = (
+                "I couldn't find a saved image near that time."
+            )
+            no_image_answers["fr"] = (
+                "Je n'ai pas trouvé d'image enregistrée "
+                "proche du moment demandé."
+            )
 
         return {
             "answer": no_image_answers[request.language],
@@ -694,6 +810,53 @@ def ask_question(request: AskQuestionRequest):
         "ar": "Arabic",
     }
 
+
+
+    historical_guidance = ""
+
+    if historical is not None:
+
+        if historical.search_query is None:
+            # Time-only historical question.
+            historical_guidance = (
+                "IMPORTANT HISTORICAL EVIDENCE RULES:\n"
+                "The attached image was saved near the "
+                "requested past time.\n"
+                "The user wants to know what was visible "
+                "in that historical image.\n"
+                "Describe the clearly visible objects "
+                "and surroundings directly.\n"
+                "Do not refuse merely because this is "
+                "one saved image rather than a video.\n"
+                "Do not claim continuous observation.\n"
+                "If the image clearly shows recognizable "
+                "objects, respond with STATUS: KNOWN.\n"
+                "Use STATUS: UNKNOWN only when the visual "
+                "evidence is insufficient to answer.\n\n"
+            )
+
+        else:
+            # Historical question about a specific object.
+            historical_guidance = (
+                "IMPORTANT HISTORICAL EVIDENCE RULES:\n"
+                "This JPEG is one saved observation near the "
+                "requested past time, not a continuous recording.\n"
+                "Only confirm that an object was seen if the "
+                "selected image provides clear supporting evidence.\n"
+                "CLIP similarity and YOLO detections alone do not "
+                "prove that an object was present.\n"
+                "If the requested object is not visible, do not "
+                "claim it was never seen during that time window.\n"
+                "If the evidence is insufficient, respond with "
+                "STATUS: UNKNOWN and explain the uncertainty.\n\n"
+            )
+
+
+
+
+
+
+
     gemini_question = (
         f"Answer in {language_names[request.language]}.\n\n"
 
@@ -725,7 +888,8 @@ def ask_question(request: AskQuestionRequest):
 
         "If the image and supporting evidence are insufficient "
         "or contradictory, say you cannot determine the answer.\n\n"
-
+        f"{historical_guidance}"
+        
         "STORED YOLO OBJECT DETECTIONS:\n"
         f"{yolo_evidence}\n\n"
 
