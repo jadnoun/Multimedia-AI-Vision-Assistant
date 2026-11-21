@@ -65,11 +65,12 @@ _HISTORICAL_PATTERNS = (
         False,
     ),
 
-    # English: time + object
+    # English: time + object, with optional follow-up.
     (
         re.compile(
             r"^did i see (?P<object>.+?) "
-            r"(?P<minutes>[0-9]+) minutes? ago$"
+            r"(?P<minutes>[0-9]+) minutes? ago"
+            r"(?:\s*,?\s*and\s+.+)?$"
         ),
         True,
     ),
@@ -131,3 +132,103 @@ def parse_historical_time_question(
         )
 
     return None
+
+
+# ============================================================
+# Step 3C — Semantic memory-search intent
+# English and French
+# ============================================================
+
+_MEMORY_SEARCH_PATTERNS = (
+    # English: questions about previously seen objects.
+    re.compile(
+        r"^(?:where|when) did i (?:last )?"
+        r"(?:see|spot|notice) .+$"
+    ),
+    re.compile(
+        r"^where have i (?:last )?seen .+$"
+    ),
+    re.compile(
+        r"^have i (?:ever |previously )?seen .+$"
+    ),
+    re.compile(
+        r"^did i (?:ever |previously )?see .+$"
+    ),
+
+    # French: questions about previously seen objects.
+    re.compile(
+        r"^(?:où|ou) ai-je (?:déjà |deja )?vu .+$"
+    ),
+    re.compile(
+        r"^(?:où|ou) est-ce que j'ai "
+        r"(?:déjà |deja )?vu .+$"
+    ),
+    re.compile(
+        r"^quand ai-je (?:déjà |deja )?vu .+$"
+    ),
+    re.compile(
+        r"^est-ce que j'ai déjà vu .+$"
+    ),
+)
+
+
+def is_memory_search_question(question: str) -> bool:
+    """Recognize explicit English/French visual-memory requests."""
+
+    normalized = " ".join(
+        question.strip()
+        .lower()
+        .replace("’", "'")
+        .rstrip("?.! ")
+        .split()
+    )
+
+    return any(
+        pattern.fullmatch(normalized) is not None
+        for pattern in _MEMORY_SEARCH_PATTERNS
+    )
+
+
+
+# ============================================================
+# Step 3C — Detect unsupported past-time questions
+# Do not silently answer them using current frames.
+# ============================================================
+
+_UNSUPPORTED_PAST_TIME_MARKER = (
+    r"(?:earlier|yesterday|last (?:night|week|month|year)|"
+    r"(?:an?|one|\d+) "
+    r"(?:minutes?|hours?|days?|weeks?|months?|years?) ago)"
+)
+
+_UNSUPPORTED_PAST_PATTERNS = (
+    re.compile(
+        rf"^(?:what|where|when|who|which|how) "
+        rf"did i .*\b{_UNSUPPORTED_PAST_TIME_MARKER}\b$"
+    ),
+    re.compile(
+        rf"^(?:did|have) i "
+        rf".*\b{_UNSUPPORTED_PAST_TIME_MARKER}\b$"
+    ),
+    re.compile(
+        rf"^where was i "
+        rf".*\b{_UNSUPPORTED_PAST_TIME_MARKER}\b$"
+    ),
+)
+
+
+def is_unsupported_past_question(question: str) -> bool:
+    """Detect explicit past-time questions needing safe fallback."""
+
+    normalized = " ".join(
+        question.strip()
+        .lower()
+        .replace("’", "'")
+        .rstrip("?.! ")
+        .split()
+    )
+
+    return any(
+        pattern.fullmatch(normalized) is not None
+        for pattern in _UNSUPPORTED_PAST_PATTERNS
+    )

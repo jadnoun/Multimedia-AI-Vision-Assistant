@@ -35,7 +35,8 @@ from backend.app.postgres_database import (
 # PostgreSQL AI processing
 from backend.app.postgres_frame_processor import process_frame
 from backend.app.question_intent import (
-    is_current_scene_question,
+    is_memory_search_question,
+    is_unsupported_past_question,
     parse_historical_time_question,
 )
 
@@ -669,16 +670,74 @@ def ask_question(request: AskQuestionRequest):
             detail="question must contain 1 to 500 characters",
         )
 
-    # Step 2: Route only clearly current-scene questions to recent frames.
-    # The existing frame-list route already enforces session isolation,
-    # retention, ordering and metadata formatting. For everything else,
-    # preserve the pre-existing CLIP retrieval behavior unchanged.
 
-    # Step 3B: Detect explicit historical-time questions.
+    # Step 2: Intelligent three-path question routing.
+    # Historical questions keep their time filters.
+    # Memory questions use CLIP semantic search.
+    # All other questions use the newest fresh frame.
+
     historical = parse_historical_time_question(question)
 
-    if is_current_scene_question(question):
-        # Step 3A: Preserve current-scene routing.
+
+    # Step 3C: Prevent unsupported historical questions
+    # from using current or unrelated memory frames.
+    if historical is None and is_unsupported_past_question(question):
+        if get_session(request.session_id) is None:
+            raise HTTPException(
+                status_code=404,
+                detail="Session not found",
+            )
+
+        unavailable_answers = {
+            "en": (
+                "I cannot answer that past-time question "
+                "from the available saved images."
+            ),
+            "fr": (
+                "Je ne peux pas répondre à cette question "
+                "sur le passé avec les images enregistrées "
+                "disponibles."
+            ),
+            "ar": "ليس لدي صورة حديثة من الكاميرا للتحقق.",
+        }
+
+        created_at = (
+            datetime.now(timezone.utc)
+            .isoformat(timespec="seconds")
+            .replace("+00:00", "Z")
+        )
+
+        return {
+            "answer": unavailable_answers[request.language],
+            "language": request.language,
+            "uncertain": True,
+            "frame_ids": [],
+            "created_at": created_at,
+        }
+
+
+
+
+    if historical is not None:
+        # Path 1: Historical time-aware retrieval.
+        search_result = retrieve_historical_candidates(
+            session_id=request.session_id,
+            historical=historical,
+        )
+
+    elif is_memory_search_question(question):
+        # Path 2: Semantic visual-memory search.
+        search_result = search_frames(
+            SearchFramesRequest(
+                session_id=request.session_id,
+                query=question,
+                limit=3,
+            )
+        )
+
+    else:
+        # Path 3: Open-ended current-scene questions.
+        # No exact question matching required.
         now = datetime.now(timezone.utc)
 
         search_result = retrieve_frames(
@@ -690,23 +749,8 @@ def ask_question(request: AskQuestionRequest):
             limit=3,
         )
 
-    elif historical is not None:
-        # Step 3B: Retrieve historical visual evidence.
-        # Never fall back to unrelated semantic matches.
-        search_result = retrieve_historical_candidates(
-            session_id=request.session_id,
-            historical=historical,
-        )
 
-    else:
-        # Preserve existing semantic CLIP behavior.
-        search_result = search_frames(
-            SearchFramesRequest(
-                session_id=request.session_id,
-                query=question,
-                limit=3,
-            )
-        )
+
 
     # Step 3: Find the first available JPEG.
     # Reuse the existing secure frame retrieval function.

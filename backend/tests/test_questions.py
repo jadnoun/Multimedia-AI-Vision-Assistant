@@ -30,8 +30,17 @@ def fake_camera_frame(monkeypatch, tmp_path):
         "ocr_text": "PURIFIED ADDED FOR TASTE",
     }
 
-    def fake_search(request):
-        assert request.session_id == "session_test"
+    def fake_retrieve(
+            session_id,
+            start_time=None,
+            end_time=None,
+            limit=20,
+    ):
+        assert session_id == "session_test"
+        assert start_time is not None
+        assert end_time is not None
+        assert limit == 3
+
         return {"items": [frame]}
 
     def fake_get_image(frame_id, session_id):
@@ -41,8 +50,8 @@ def fake_camera_frame(monkeypatch, tmp_path):
 
     monkeypatch.setattr(
         main,
-        "search_frames",
-        fake_search,
+        "retrieve_frames",
+        fake_retrieve,
     )
 
     monkeypatch.setattr(
@@ -144,8 +153,9 @@ def test_question_handles_uncertainty(
 def test_question_without_camera_frames(monkeypatch):
     monkeypatch.setattr(
         main,
-        "search_frames",
-        lambda request: {"items": []},
+        "retrieve_frames",
+        lambda session_id, start_time=None,
+               end_time=None, limit=20: {"items": []},
     )
 
     def gemini_must_not_run(image_bytes, question):
@@ -236,8 +246,9 @@ def test_question_falls_back_to_next_frame(
 
     monkeypatch.setattr(
         main,
-        "search_frames",
-        lambda request: {"items": frames},
+        "retrieve_frames",
+        lambda session_id, start_time=None,
+               end_time=None, limit=20: {"items": frames},
     )
 
     def fake_get_image(frame_id, session_id):
