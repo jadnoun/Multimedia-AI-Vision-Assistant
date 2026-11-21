@@ -2,7 +2,7 @@
 import asyncio
 
 from contextlib import asynccontextmanager, suppress
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from threading import Lock
 from typing import Literal
 from uuid import uuid4
@@ -34,6 +34,7 @@ from backend.app.postgres_database import (
 
 # PostgreSQL AI processing
 from backend.app.postgres_frame_processor import process_frame
+from backend.app.question_intent import is_current_scene_question
 
 # PostgreSQL 30-minute frame cleanup
 from backend.app.postgres_frame_storage import (
@@ -46,6 +47,10 @@ MAX_IMAGE_BYTES = 10 * 1024 * 1024
 
 # Maximum decoded image size: 20 megapixels
 MAX_IMAGE_PIXELS = 20_000_000
+
+# Maximum allowed age (in seconds) of a stored frame for explicit current-scene questions.
+# This is an initial, adjustable backend-save-time threshold, not a camera capture age.
+CURRENT_SCENE_MAX_AGE_SECONDS = 15
 
 # Protect shared AI models from concurrent access
 processing_lock = Lock()
@@ -577,16 +582,26 @@ def ask_question(request: AskQuestionRequest):
             detail="question must contain 1 to 500 characters",
         )
 
-    # Step 2: Use CLIP to retrieve relevant frames.
-    # The search also validates the session and retention window.
-    # Its results include stored YOLO detections and OCR text.
-    search_result = search_frames(
-        SearchFramesRequest(
+    # Step 2: Route only clearly current-scene questions to recent frames.
+    # The existing frame-list route already enforces session isolation,
+    # retention, ordering and metadata formatting. For everything else,
+    # preserve the pre-existing CLIP retrieval behavior unchanged.
+    if is_current_scene_question(question):
+        now = datetime.now(timezone.utc)
+        search_result = retrieve_frames(
             session_id=request.session_id,
-            query=question,
+            start_time=now - timedelta(seconds=CURRENT_SCENE_MAX_AGE_SECONDS),
+            end_time=now,
             limit=3,
         )
-    )
+    else:
+        search_result = search_frames(
+            SearchFramesRequest(
+                session_id=request.session_id,
+                query=question,
+                limit=3,
+            )
+        )
 
     # Step 3: Find the first available JPEG.
     # Reuse the existing secure frame retrieval function.
