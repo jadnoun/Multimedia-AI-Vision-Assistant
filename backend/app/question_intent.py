@@ -100,10 +100,11 @@ def parse_historical_time_question(
 ) -> HistoricalTimeQuestion | None:
     """
     Recognize reviewed English/French historical-time questions.
-
+    Support spoken English minute numbers from one to thirty.
     Return the time offset and optional semantic-search text.
     Do not calculate timestamps or query the database here.
     """
+
     normalized = " ".join(
         question.strip()
         .lower()
@@ -112,6 +113,112 @@ def parse_historical_time_question(
         .split()
     )
 
+    # Convert spoken English minute numbers (1–30) to digits.
+    spoken_numbers = {
+        "one": 1,
+        "two": 2,
+        "three": 3,
+        "four": 4,
+        "five": 5,
+        "six": 6,
+        "seven": 7,
+        "eight": 8,
+        "nine": 9,
+        "ten": 10,
+        "eleven": 11,
+        "twelve": 12,
+        "thirteen": 13,
+        "fourteen": 14,
+        "fifteen": 15,
+        "sixteen": 16,
+        "seventeen": 17,
+        "eighteen": 18,
+        "nineteen": 19,
+        "twenty": 20,
+        "thirty": 30,
+    }
+
+    units = [
+        "one", "two", "three", "four", "five",
+        "six", "seven", "eight", "nine",
+    ]
+
+    for number, word in enumerate(units, start=1):
+        spoken_numbers[f"twenty {word}"] = 20 + number
+        spoken_numbers[f"twenty-{word}"] = 20 + number
+
+    # Match longer phrases before shorter ones.
+    alternatives = "|".join(
+        re.escape(word)
+        for word in sorted(spoken_numbers, key=len, reverse=True)
+    )
+
+    normalized = re.sub(
+        rf"\b({alternatives})\s+minutes?\s+ago\b",
+        lambda match: (
+            f"{spoken_numbers[match.group(1)]} "
+            f"{'minute' if spoken_numbers[match.group(1)] == 1 else 'minutes'} ago"
+        ),
+        normalized,
+    )
+
+
+    # Convert spoken French minute numbers (1–30) to digits.
+    french_numbers = {
+        "un": 1,
+        "une": 1,
+        "deux": 2,
+        "trois": 3,
+        "quatre": 4,
+        "cinq": 5,
+        "six": 6,
+        "sept": 7,
+        "huit": 8,
+        "neuf": 9,
+        "dix": 10,
+        "onze": 11,
+        "douze": 12,
+        "treize": 13,
+        "quatorze": 14,
+        "quinze": 15,
+        "seize": 16,
+        "dix-sept": 17,
+        "dix-huit": 18,
+        "dix-neuf": 19,
+        "vingt": 20,
+        "vingt et un": 21,
+        "vingt et une": 21,
+        "trente": 30,
+    }
+
+    for number, word in enumerate(
+        ["deux", "trois", "quatre", "cinq", "six",
+         "sept", "huit", "neuf"],
+        start=22,
+    ):
+        french_numbers[f"vingt-{word}"] = number
+        french_numbers[f"vingt {word}"] = number
+
+    # Also recognize alternative hyphenated spellings.
+    french_numbers["vingt-et-un"] = 21
+    french_numbers["vingt-et-une"] = 21
+
+    french_alternatives = "|".join(
+        re.escape(word)
+        for word in sorted(french_numbers, key=len, reverse=True)
+    )
+
+    normalized = re.sub(
+        rf"\bil y a ({french_alternatives})\s+minutes?\b",
+        lambda match: (
+            f"il y a {french_numbers[match.group(1)]} "
+            f"{'minute' if french_numbers[match.group(1)] == 1 else 'minutes'}"
+        ),
+        normalized,
+    )
+
+
+    # Existing historical question routing — unchanged.
     for pattern, has_object in _HISTORICAL_PATTERNS:
         match = pattern.fullmatch(normalized)
 
@@ -132,7 +239,6 @@ def parse_historical_time_question(
         )
 
     return None
-
 
 # ============================================================
 # Step 3C — Semantic memory-search intent
@@ -156,6 +262,13 @@ _MEMORY_SEARCH_PATTERNS = (
     ),
 
     # French: questions about previously seen objects.
+
+    # Natural spoken French
+    re.compile(
+        r"^(?:où|ou|quand) j'ai (?:déjà |deja )?vu .+$"
+    ),
+
+    # Existing French patterns (preserved)
     re.compile(
         r"^(?:où|ou) ai-je (?:déjà |deja )?vu .+$"
     ),
